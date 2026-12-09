@@ -12,6 +12,39 @@ class FetchRequest(BaseModel):
     arxiv_id: str
     and_ingest: bool = False
     overwrite: bool = False
+    mode: str | None = None
+
+
+class DismissRecommendationRequest(BaseModel):
+    arxiv_id: str
+    title: str = ""
+    abstract: str = ""
+
+
+class LikeRecommendationRequest(BaseModel):
+    arxiv_id: str
+    title: str = ""
+    abstract: str = ""
+
+
+class SaveLaterRequest(BaseModel):
+    arxiv_id: str
+    title: str
+    authors: list[str] = []
+    year: int | None = None
+    abstract: str = ""
+    url: str = ""
+    venue: str = ""
+    source: str = "arxiv"
+    upvotes: int | None = None
+    num_comments: int | None = None
+    display_summary: str = ""
+    reason: str = ""
+    paper_type: str = ""
+
+
+class RecommendationPreferencesPatch(BaseModel):
+    content: str
 
 
 class BatchIngestItem(BaseModel):

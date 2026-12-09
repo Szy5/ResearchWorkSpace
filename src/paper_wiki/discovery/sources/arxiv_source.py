@@ -67,6 +67,31 @@ def search_by_query(
     return _parse_atom_candidates(response.text)[:max_results]
 
 
+def lookup_by_id(
+    arxiv_id: str,
+    *,
+    settings: Settings | None = None,
+) -> SearchCandidate:
+    """按 arXiv ID 查询单篇论文元信息（标题、作者、摘要、年份）。"""
+    settings = settings or get_settings()
+    normalized = normalize_arxiv_id(arxiv_id)
+    logger.info("按 ID 预览 arXiv 元信息：arxiv_id=%s", normalized)
+    _throttle(settings).acquire()
+    try:
+        response = requests.get(
+            "https://export.arxiv.org/api/query",
+            params={"id_list": normalized, "max_results": 1},
+            timeout=settings.fetch_download_timeout_seconds,
+        )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        raise ArxivAPIError(f"arXiv lookup failed: {exc}") from exc
+    candidates = _parse_atom_candidates(response.text)
+    if not candidates:
+        raise ArxivAPIError(f"arXiv paper not found: {normalized}")
+    return candidates[0]
+
+
 def daily_candidates(
     category_query: str,
     max_results: int = 200,
@@ -89,6 +114,9 @@ def daily_candidates(
         logger.warning("arXiv每日RSS失败，退化为export API近期排序：%s", exc)
         return _daily_candidates_from_api(category_query, max_results=max_results, settings=settings)
     candidates = _parse_atom_candidates(response.text, daily_only=True)
+    if not candidates:
+        logger.info("arXiv每日RSS当前无新条目（如周末/节假日），退化为export API近期排序")
+        return _daily_candidates_from_api(category_query, max_results=max_results, settings=settings)
     return candidates[:max_results]
 
 

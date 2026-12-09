@@ -1,10 +1,57 @@
-# Paper-Wiki 技术方案 v1.5
+# Paper-Wiki 技术方案 v1.6
 
-> 作者：架构设计草稿 | 创建：2026-06-24 | 最后更新：2026-11-27 | 状态：持续维护
+> 作者：架构设计草稿 | 创建：2026-06-24 | 最后更新：2026-11-30 | 状态：持续维护
 
 ---
 
 ## 零、当前实现状态
+
+5. **发现页前沿推荐重构：去 Zotero 化 + HF Daily Papers + Jev System-One 精排（2026-12-05，已实现）**：
+   - 新增 `discovery/sources/hf_daily_source.py`（免鉴权拉取 Hugging Face Daily Papers 每日精选与社区 Upvotes）与 `discovery/jev_reranker.py`（并发调用 TypeSafe AI `POST https://api.typesafe.ai/v1/systemone`，单次并行评估 `relevance` / `quality` / `paper_type` / `must_read` 四个结构化决策原语）。
+   - `discovery/recommend.py` 彻底移除 Zotero 依赖，改由本地研究画像（`preferences.md` 支持 `Research Profile`、`arXiv Categories`、`Focus Topics`、`Exclude Topics`）+ 本地已收录论文库 + `state.json` 中的 `👍` 正样本 / `👎` 负样本共同驱动本地粗排与 Jev 精排，并维护 `saved_later`（稍后读）列表。
+   - `web/routers/recommendations.py` 新增 `GET /api/recommendations/trending`、`POST|DELETE /api/recommendations/like`、`POST|DELETE /api/recommendations/saved`；`web/services/candidate_summary.py` 并发去重为推荐与今日热门生成中文一句话亮点。
+   - 前端 `Home.tsx` 与 `CandidateCard.tsx` 重构为「为你推荐｜今日热门｜稍后读」三频道 + 结构化研究画像编辑器 + 论文类型/必读/HF 赞数徽章与 `👍 / ★ / 👎` 快速分诊。
+
+### 阅读工作区与 AI 伴读交互重做（对标 alphaXiv，2026-12-05，已实现）
+
+围绕单篇论文阅读效率与伴读流畅度，在保持 Layer 0/Layer 1 产物边界不变的前提下完成前后端协同改造：
+
+1. **后端多会话 QA 向后兼容扩展（`ingestion/agent/qa_agent.py`、`web/schemas/paper.py`、`web/services/paper_repository.py`、`web/routers/papers.py`）**：
+   - `QAExchange` 新增可选 `session_id: str = "default"`，`QAHistoryDoc` 新增 `sessions: list[QASession]`；通过 `sync_qa_sessions()` 在读取旧版 `qa_history.json` 时自动推导并回填默认会话元数据。
+   - `POST /api/papers/{slug}/ask` 接受可选 `session_id`，组装 `prior_turns` 时严格按会话隔离上下文；`DELETE /api/papers/{slug}/qa` 支持可选查询参数 `?session_id=...` 单会话删除（不传则清空全部）。
+2. **沉浸式阅读壳层与信息架构解耦（`App.tsx`、`PaperDetail.tsx`、`ReadingOutline.tsx`、`PaperInfoDrawer.tsx`）**：
+   - 单篇阅读态自动折叠左侧 `SideNav` 为 `66px` 图标栏，取消常驻 300px 论文列表栏并改为按需滑出的「切换论文」抽屉；隐藏多余全局顶栏，收敛为 `48px` 单行阅读控制条；论文标题、作者与操作胶囊移入 `.reading-scroll` 内部随正文滚动。
+   - 拆出独立 `ReadingOutline`（宽屏 Sticky + ScrollSpy 高亮，窄屏下拉浮层）与 `PaperInfoDrawer`（合并「前作与范式」和「核验与元信息」），彻底消除工具栏与侧栏重复 Tab。
+3. **可变形 AI 伴读工作台（`AssistantWorkspace.tsx`、`PaperCopilotPanel.tsx`、`MarkdownView.tsx`）**：
+   - 默认收起为右下角 FAB 组（主按钮 AI 伴读 + 次按钮论文信息，支持 `⌘J` / `Ctrl+J` 快捷键）；展开默认**右侧停靠**（`dock-right`），支持在 `dock-right` / `dock-left`（`react-resizable-panels` 拖拽调宽）/ `floating`（可拖拽移动与调尺寸）/ `fullscreen`（`Esc` 还原）间自由切换并持久化到 `localStorage`。
+   - 伴读回答接入 `MarkdownView`（`compact` 模式）完整渲染 Markdown、表格与 KaTeX 公式；工具检索轨迹默认折叠为单行胶囊可按需展开；新增多会话历史下拉、新建对话、单会话确认删除、自动滚底与复制/重试/追加笔记操作栏。
+4. **原地划词浮层与 PDF.js 交互阅读器（`SelectionPopover.tsx`、`PdfViewer.tsx`）**：
+   - 引入 `pdfjs-dist` 按需异步加载渲染 PDF Canvas 与可选中文本层，提供分页、缩放、适应宽度、下载与新窗口打开工具栏，无 Canvas 环境下自动降级 `<iframe>`；双栏对照接入 `react-resizable-panels` 支持自由拖拉比例。
+   - 精读正文与 PDF 文本层统一接入 `SelectionPopover`，划选文本后在选区附近原地弹出「追问 AI / 解释这段 / 复制」快捷气泡。
+
+### P0/P1 全链路体验重构：SSE 事件流、协作式中断、单篇伴读 QA、确定性 Lint 与推荐可靠性（2026-11-30，已实现）
+
+借鉴 `anthropics/claude-quickstarts`（`roadtrip-planner`、`assistant-ui`、`knowledge-wiki`、`daily-brief`）中已验证的工程模式，在不引入重型外部托管框架、不破坏 Layer 0/Layer 1 边界的前提下完成以下重构：
+
+1. **追加式任务事件流（SSE）与协作式中断（`core/progress.py`、`web/services/job_manager.py`、`web/routers/jobs.py`、`ingestion/agent/loop.py`）**：
+   - `JobRecord` 新增 `events: list[JobEvent]`（结构化序号事件，保留最近 300 条持久化事件；`agent.message_delta` 仅向实时订阅者扇出，不膨胀磁盘 JSON）与 `usage`（Token/缓存/工具统计），状态新增 `cancelled`。
+   - `PaperAgentLoop` 在执行过程中主动发射 `agent.step_started`、`agent.thinking`、`agent.tool_use`、`agent.tool_result`、`agent.message_delta`、`agent.message`、`agent.usage` 事件，并在每步及流式分片循环中检查 `progress.is_cancelled()`，收到中断请求后抛出 `JobCancelledError` 安全收尾。
+   - 新增接口：`GET /api/jobs/{job_id}/events`（全量/增量回放）、`GET /api/jobs/{job_id}/stream`（SSE 实时流 + 心跳）、`POST /api/jobs/{job_id}/cancel`（停止排队或运行中任务）。
+   - 前端新增纯函数事件折叠器 `web/frontend/src/utils/jobEventReducer.ts` 与 `useJobStream.ts` Hook：同一纯函数处理历史回放与 SSE 实时增量，断线/重连自动 `resync`，在无 `EventSource` 环境下自动回退轮询。
+2. **入口零摩擦化（`discovery/sources/arxiv_source.py`、`web/routers/search.py`、`web/frontend/src/pages/Home.tsx`）**：
+   - 新增 `GET /api/search/arxiv/{arxiv_id}` 即时元信息查询接口；粘贴 arXiv ID/URL 后立即展示标题/作者/摘要预览卡，默认开启「下载后立即生成精读（一键入库并精读）」，支持就地切换 `agent` / `workflow` 模式并直接展示实时 `ToolCallCard` 与停止按钮。
+3. **单篇伴读 QA 与原文行级溯源（`ingestion/agent/qa_agent.py`、`prompts/paper_qa_agent_v1.py`、`ingestion/agent/sandbox.py`、`web/routers/papers.py`）**：
+   - 复用只读 `PaperSandbox` + `PaperAgentLoop` 实现 `PaperQAAgent`，强制每条关键事实附 `[raw/...:Lstart-Lend]` 或 `[assets/...:Lstart-Lend]` 源码锚点，缺失信息必须显式回答“论文未披露（Not in the paper）”。
+   - 问答作为 `paper_qa` 后台任务通过同一 SSE 管道流式返回，结果持久化至单篇产物目录 `KnowledgeBase/artifacts/{slug}/qa_history.json`。
+   - 新增接口：`POST /api/papers/{slug}/ask`、`GET/DELETE /api/papers/{slug}/qa`、`GET /api/papers/{slug}/source`（基于 `PaperSandbox.read_snippet()` 的安全行号片段读取，严格防路径穿越）。
+   - 前端 `PaperDetail` 新增第 4 个辅助面板「问这篇」（`PaperCopilotPanel.tsx`），支持正文划词追问、点击引用芯片弹出 `SourceSnippetModal` 高亮对照原文、以及一键将 Q&A 追加到精读草稿。
+4. **零模型成本确定性 `paper_lint()` 核验体检（`assets/lint.py`、`web/services/paper_repository.py`、`web/frontend/src/components/PaperLintPanel.tsx`）**：
+   - 新增纯 Python `lint_paper()`：在零 LLM 调用前提下检查元信息完整性、精读篇幅、LaTeX 残留、配图路径有效性/重复性、指标数字是否能在 `raw/` + `assets/paper.md` 命中、以及 `prior_works.json` 与 `references.json` 的对齐情况，输出 `PaperLintReport`（`status` / `score` / `passed_checks` / `findings`）。
+   - 暴露 `GET /api/papers/{slug}/lint` 并嵌入 `PaperDetail.lint`，前端核验面板顶部展示红旗摘要并支持一键跳转原文/编辑区。
+5. **每日推荐无人值守可靠性升级（`discovery/recommend.py`、`discovery/models.py`、`web/routers/recommendations.py`）**：
+   - 在 `artifacts/.recommendations/` 新增 `state.json`（每源独立 `bookmarks`、已推荐 `seen_ids`、已忽略 `dismissed_ids`）与 `preferences.md`（可编辑 `Focus Topics` / `Exclude Topics`）。
+   - 任一数据源（Zotero / arXiv）读取异常时绝不推进该源游标，而是在 `RecommendationSnapshot.source_statuses` 中显式标记 `unreadable`；自动过滤已忽略/已在库/偏好排除论文，并对命中 `Focus Topics` 的候选加权且在 `reason` 中标明原因。
+   - 新增接口：`POST /api/recommendations/dismiss`、`DELETE /api/recommendations/dismiss/{arxiv_id}`、`GET/PUT /api/recommendations/preferences`、`GET /api/recommendations/state`。
 
 ### 单篇论文文件夹 Agent Loop 与 LangSmith Agent Lake 轨迹存储（2026-11-27，已实现）
 
@@ -1071,6 +1118,22 @@ gantt
 - 所有 LLM 调用记录：模型名、token 用量、耗时、成本估算（写入 `wiki/log.md`）
 - 所有失败的 JSON 解析记录原始 LLM 响应（写入 `logs/llm_errors/`），便于 Prompt 调试
 - `paper-wiki status` 命令可实时查看库的健康状态
+
+### 9.7 轻量活脉络层（已实现，基于 NetworkX 内存图，已彻底退役 Neo4j 同步）
+
+为解决传统“人工双核验门禁 (`meta_reviewed && prior_works_reviewed`) + CLI 增量日志 + Neo4j 同步”在个人研究场景下维护成本过高且与 Web 阅读割裂的问题，Web 层采用零外部服务进程的内存 `NetworkX` 图谱引擎，并已彻底移除旧 `src/paper_wiki/graph/` 与 `KnowledgeBase/graph_state/`、`KnowledgeBase/graph_updates/`：
+
+- **生成期源头纠偏与 3 级权威核验**：
+  - `PriorWorksGenerator` 现将 `assets/references.json` 压缩为带 `ref_key` 的参考文献清单喂入 Prompt，优先按 `ref_key`/高阈值标题确定性回填精确标题、作者、年份与 arXiv ID。
+  - `prior_works_backfill.py` 升级为 3 级核验：本地 `references.json` 对齐 → 批量 `export.arxiv.org` `id_list` 真伪校验（自动捕获并清除 LLM 编造的假 arXiv ID，同时支持结合官方摘要识别 `LLaVA`/`GraphRAG` 等别名论文并规范化官方标题）→ 标题反查补全；支持 `paper-wiki lineage repair [--dry-run]` 一键清洗存量库。
+- **内存图引擎（`src/paper_wiki/web/services/lineage_service.py`）**：
+  - 基于 `networkx.DiGraph` 与文件 mtime 指纹缓存，直接实时读取 `KnowledgeBase/artifacts/*/{manifest.json,prior_works.json,sci_pattern.json,assets/references.json}`，**取消 `reviewed` 硬门禁**。
+  - 自动计算引文 **PageRank 核心度**（`nx.pagerank`）、**社区发现研究脉络簇**（`nx.community.greedy_modularity_communities`，结合直接引用与 IDF 加权共引边）与**单篇 2-Hop 聚焦子图**。
+- **Web API**（`src/paper_wiki/web/routers/lineage.py`）：
+  - `GET /api/papers/{slug}/lineage`：上游活前作（标注 `in_library` / `library_slug` / `also_cited_by`）、库内同源论文与库内后续引用。
+  - `GET /api/papers/{slug}/ego-graph`：返回单篇 2-Hop 聚焦子图 `{nodes, edges}`，由前端 `LineageMiniGraph` 渲染可点击 SVG 脉络小图。
+  - `GET /api/lineage/foundations`：按依赖次数与 PageRank 核心度排序的高频基石补课榜。
+  - `GET /api/lineage/clusters`：自动聚类的研究脉络簇视图。
 
 ---
 

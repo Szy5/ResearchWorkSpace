@@ -1,43 +1,57 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
-        ink: '#34372f',
-        'ink-soft': '#4b5045',
-        body: '#6b7065',
-        muted: '#7d8275',
-        canvas: '#fffefa',
-        fog: '#f5f5ef',
-        line: '#e3e5db',
-        'line-strong': '#c4c9ba',
-        // Restrained sage accent.
-        moss: '#53664c',
-        'moss-deep': '#3d5038',
-        'moss-soft': '#edf1e7',
-        // Amber for uncertainty and attention.
-        copper: '#936a32',
-        'copper-soft': '#faf3e5',
-        rail: '#f2f3ec',
-        'rail-line': '#e0e3d7',
-        'rail-mute': '#7b8270',
-        error: '#c62828',
-        'error-soft': '#fdecea',
-        'error-line': '#f0c2c0',
-        'code-ink': '#30352c'
+        ink: 'rgb(var(--c-ink) / <alpha-value>)',
+        'ink-soft': 'rgb(var(--c-ink-soft) / <alpha-value>)',
+        body: 'rgb(var(--c-body) / <alpha-value>)',
+        muted: 'rgb(var(--c-muted) / <alpha-value>)',
+        canvas: 'rgb(var(--c-canvas) / <alpha-value>)',
+        fog: 'rgb(var(--c-fog) / <alpha-value>)',
+        line: 'rgb(var(--c-line) / <alpha-value>)',
+        'line-strong': 'rgb(var(--c-line-strong) / <alpha-value>)',
+        // Signature alphaXiv-inspired academic crimson accent.
+        moss: 'rgb(var(--c-brand) / <alpha-value>)',
+        'moss-deep': 'rgb(var(--c-brand-deep) / <alpha-value>)',
+        'moss-soft': 'rgb(var(--c-brand-soft) / <alpha-value>)',
+        // Warm amber for attention & paradigm tags.
+        copper: 'rgb(var(--c-amber) / <alpha-value>)',
+        'copper-soft': 'rgb(var(--c-amber-soft) / <alpha-value>)',
+        rail: 'rgb(var(--c-rail) / <alpha-value>)',
+        'rail-line': 'rgb(var(--c-rail-line) / <alpha-value>)',
+        'rail-mute': 'rgb(var(--c-muted) / <alpha-value>)',
+        error: 'rgb(var(--c-error) / <alpha-value>)',
+        'error-soft': 'rgb(var(--c-error-soft) / <alpha-value>)',
+        'error-line': 'rgb(var(--c-error-line) / <alpha-value>)',
+        'code-ink': 'rgb(var(--c-code-ink) / <alpha-value>)'
       },
       fontFamily: {
-        sans: ['"IBM Plex Sans"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        serif: ['"IBM Plex Serif"', 'Georgia', 'serif']
+        sans: [
+          '"IBM Plex Sans"',
+          '"PingFang SC"',
+          '"Hiragino Sans GB"',
+          '"Microsoft YaHei"',
+          'ui-sans-serif',
+          'system-ui',
+          'sans-serif'
+        ],
+        serif: [
+          '"IBM Plex Serif"',
+          '"Noto Serif SC"',
+          'Georgia',
+          'serif'
+        ]
       },
       boxShadow: {
-        soft: '0 1px 2px rgba(40, 48, 32, 0.025)',
-        lift: '0 10px 35px rgba(40, 48, 32, 0.09)'
+        soft: 'var(--shadow-soft)',
+        lift: 'var(--shadow-lift)'
       },
       keyframes: {
         'fade-up': {
-          '0%': { opacity: '0', transform: 'translateY(10px)' },
+          '0%': { opacity: '0', transform: 'translateY(8px)' },
           '100%': { opacity: '1', transform: 'translateY(0)' }
         },
         'fade-in': {
@@ -46,8 +60,8 @@ export default {
         }
       },
       animation: {
-        'fade-up': 'fade-up 360ms cubic-bezier(0.22, 1, 0.36, 1) both',
-        'fade-in': 'fade-in 240ms ease-out both'
+        'fade-up': 'fade-up 320ms cubic-bezier(0.22, 1, 0.36, 1) both',
+        'fade-in': 'fade-in 200ms ease-out both'
       }
     }
   },

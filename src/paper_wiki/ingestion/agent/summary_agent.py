@@ -99,8 +99,14 @@ class AgentSummaryGenerator:
             },
         )
 
+        # Strip accidental conversational preamble before the H1 heading (e.g. "很好！现在我有了足够的信息...").
+        raw_content = run_result.content.lstrip()
+        h1_idx = raw_content.find("\n# ")
+        if not raw_content.startswith("# ") and 0 <= h1_idx <= 300:
+            raw_content = raw_content[h1_idx + 1 :]
+
         # Reuse existing deterministic cleaning and figure post-processing so output stays 100% compatible.
-        content = self.summary_generator._rewrite_figure_paths(run_result.content, bundle)
+        content = self.summary_generator._rewrite_figure_paths(raw_content, bundle)
         summary = self.summary_generator._clean_summary_content(content)
         summary = self.summary_generator._deduplicate_figures(summary, bundle)
         summary = self.summary_generator._supplement_figures(summary, bundle)

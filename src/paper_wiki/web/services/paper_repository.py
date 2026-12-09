@@ -9,13 +9,23 @@ from typing import Any
 from filelock import FileLock
 from pydantic import ValidationError
 
+from paper_wiki.assets.lint import PaperLintReport, lint_paper
 from paper_wiki.assets.models import AssetsManifest, PaperAssetMeta
 from paper_wiki.assets.reader import AssetsReader
 from paper_wiki.core.config import Settings, get_settings
 from paper_wiki.core.models import PriorWorksDoc
 from paper_wiki.core.validation import validate_slug
+from paper_wiki.ingestion.agent.qa_agent import (
+    DEFAULT_SESSION_ID,
+    QAExchange,
+    QAHistoryDoc,
+    load_qa_history,
+    save_qa_history,
+    sync_qa_sessions,
+)
+from paper_wiki.ingestion.agent.sandbox import PaperSandbox
 from paper_wiki.web.mappers import map_paper_meta
-from paper_wiki.web.schemas.paper import PaperDetail, PaperListItem
+from paper_wiki.web.schemas.paper import PaperDetail, PaperListItem, SourceSnippetResponse
 
 logger = logging.getLogger(__name__)
 
@@ -88,17 +98,125 @@ class PaperRepository:
                 updates["code_url"] = inferred_code
         if updates:
             meta = meta.model_copy(update=updates)
+        summary_text = self._read_optional_text(artifact_dir / "summary.md")
+        prior_works_payload = self._read_optional_json(artifact_dir / "prior_works.json")
+        raw_dir = self.settings.resolved_raw_dir() / slug
+        lint_report = lint_paper(
+            bundle,
+            raw_dir=raw_dir,
+            summary=summary_text,
+            prior_works=prior_works_payload,
+        )
         return PaperDetail(
             slug=slug,
             updated_at=bundle.manifest.updated_at,
             meta=meta,
-            summary=self._read_optional_text(artifact_dir / "summary.md"),
-            prior_works=self._read_optional_json(artifact_dir / "prior_works.json"),
+            summary=summary_text,
+            prior_works=prior_works_payload,
             sci_pattern=self._read_optional_json(artifact_dir / "sci_pattern.json"),
             references_count=len(bundle.references.references),
             figures_count=len(bundle.figures.figures),
             sections_count=len(bundle.sections.sections),
+            has_pdf=(raw_dir / "paper.pdf").is_file(),
+            lint=lint_report,
         )
+
+    def resolve_raw_pdf(self, slug: str) -> Path:
+        validate_slug(slug)
+        raw_root = (self.settings.resolved_raw_dir() / slug).resolve()
+        pdf_path = (raw_root / "paper.pdf").resolve()
+        try:
+            pdf_path.relative_to(raw_root)
+        except ValueError as exc:
+            raise PaperValidationError("invalid pdf path") from exc
+        if not pdf_path.is_file():
+            raise PaperNotFoundError(f"raw paper.pdf does not exist for slug: {slug}")
+        return pdf_path
+
+    def lint_paper_by_slug(self, slug: str) -> PaperLintReport:
+        validate_slug(slug)
+        try:
+            bundle = self.assets_reader.load(slug)
+        except FileNotFoundError as exc:
+            raise PaperNotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise PaperValidationError(str(exc)) from exc
+        return lint_paper(
+            bundle,
+            raw_dir=self.settings.resolved_raw_dir() / slug,
+            summary=self._read_optional_text(bundle.artifact_dir / "summary.md"),
+            prior_works=self._read_optional_json(bundle.artifact_dir / "prior_works.json"),
+        )
+
+    def read_source_snippet(
+        self,
+        slug: str,
+        *,
+        path: str,
+        start_line: int = 1,
+        end_line: int | None = None,
+        context_padding: int = 5,
+    ) -> SourceSnippetResponse:
+        validate_slug(slug)
+        artifact_dir = self.settings.resolved_artifacts_dir() / slug
+        if not (artifact_dir / "manifest.json").is_file():
+            raise PaperNotFoundError(f"assets manifest does not exist: {artifact_dir / 'manifest.json'}")
+        sandbox = PaperSandbox(
+            raw_dir=self.settings.resolved_raw_dir() / slug,
+            artifact_dir=artifact_dir,
+        )
+        try:
+            data = sandbox.read_snippet(
+                path=path,
+                start_line=start_line,
+                end_line=end_line,
+                context_padding=context_padding,
+            )
+        except FileNotFoundError as exc:
+            raise PaperNotFoundError(str(exc)) from exc
+        except ValueError as exc:
+            raise PaperValidationError(str(exc)) from exc
+        return SourceSnippetResponse.model_validate(data)
+
+    def get_qa_history(self, slug: str) -> QAHistoryDoc:
+        validate_slug(slug)
+        artifact_dir = self.settings.resolved_artifacts_dir() / slug
+        if not (artifact_dir / "manifest.json").is_file():
+            raise PaperNotFoundError(f"assets manifest does not exist: {artifact_dir / 'manifest.json'}")
+        return load_qa_history(artifact_dir, slug)
+
+    def append_qa_exchange(self, slug: str, exchange: QAExchange) -> QAHistoryDoc:
+        validate_slug(slug)
+        artifact_dir = self.settings.resolved_artifacts_dir() / slug
+        if not (artifact_dir / "manifest.json").is_file():
+            raise PaperNotFoundError(f"assets manifest does not exist: {artifact_dir / 'manifest.json'}")
+        with FileLock(str(artifact_dir / ".paper-wiki.lock")):
+            doc = load_qa_history(artifact_dir, slug)
+            if not (exchange.session_id or "").strip():
+                exchange.session_id = DEFAULT_SESSION_ID
+            doc.exchanges.append(exchange)
+            if len(doc.exchanges) > 120:
+                doc.exchanges = doc.exchanges[-120:]
+            sync_qa_sessions(doc)
+            save_qa_history(artifact_dir, doc)
+            return doc
+
+    def clear_qa_history(self, slug: str, *, session_id: str | None = None) -> QAHistoryDoc:
+        validate_slug(slug)
+        artifact_dir = self.settings.resolved_artifacts_dir() / slug
+        if not (artifact_dir / "manifest.json").is_file():
+            raise PaperNotFoundError(f"assets manifest does not exist: {artifact_dir / 'manifest.json'}")
+        with FileLock(str(artifact_dir / ".paper-wiki.lock")):
+            if session_id and session_id.strip():
+                target = session_id.strip()
+                doc = load_qa_history(artifact_dir, slug)
+                doc.exchanges = [ex for ex in doc.exchanges if ex.session_id != target]
+                doc.sessions = [s for s in doc.sessions if s.session_id != target]
+                sync_qa_sessions(doc)
+            else:
+                doc = QAHistoryDoc(slug=slug, exchanges=[], sessions=[])
+            save_qa_history(artifact_dir, doc)
+            return doc
 
     def update_meta(self, slug: str, patch: dict[str, Any], *, expected_updated_at: str) -> PaperDetail:
         def mutate(manifest: AssetsManifest, artifact_dir: Path) -> None:

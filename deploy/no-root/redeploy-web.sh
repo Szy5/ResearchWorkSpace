@@ -48,6 +48,9 @@ KEEP_PROXY="${PAPER_WIKI_KEEP_PROXY:-0}"
 SKIP_FRONTEND="${SKIP_FRONTEND:-0}"
 SKIP_INSTALL="${SKIP_INSTALL:-0}"
 PROXY_VARS=(HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY http_proxy https_proxy all_proxy ftp_proxy)
+# agy/proxychains 注入的变量：若带进 Web 进程，HTTPS 会间歇性
+# `[SSL] record layer failure`（例如 arXiv e-print 下载）。
+PROXYCHAIN_VARS=(LD_PRELOAD PROXYCHAINS_CONF_FILE PROXYCHAINS_QUIET_MODE PROXYCHAINS_PROCFS_PATH)
 
 cd "$PROJECT_DIR"
 
@@ -155,12 +158,17 @@ start_server() {
   echo "[$(date '+%F %T')] redeploy starting paper-wiki web on ${HOST}:${PORT}" >> "$LOG_FILE"
 
   local -a launch_env=(env)
+  # 无论是否保留 HTTP 代理，都不要把 proxychains 预加载带进 Web 服务。
+  for var in "${PROXYCHAIN_VARS[@]}"; do
+    launch_env+=(-u "$var")
+  done
   if [[ "$KEEP_PROXY" != "1" ]]; then
     for var in "${PROXY_VARS[@]}"; do
       launch_env+=(-u "$var")
     done
     log "服务进程已清除代理环境变量（PAPER_WIKI_KEEP_PROXY=1 可保留）"
   fi
+  log "服务进程已清除 proxychains/LD_PRELOAD（避免 SSL record layer failure）"
 
   # setsid + nohup：脱离当前终端会话，SSH 断开后服务继续运行。
   setsid nohup "${launch_env[@]}" "$PAPER_WIKI_BIN" web --host "$HOST" --port "$PORT" \

@@ -18,7 +18,7 @@ _RULES: tuple[tuple[str, str], ...] = (
     ("已找到主文件，正在下载 PDF", "📄 已找到论文主文件，正在下载 PDF..."),
     ("构建 Layer1 通用 assets", "📄 正在解析论文结构..."),
     ("assets 已存在，复用 assets", "📄 已找到现有论文结构，复用中..."),
-    ("生成 summary.md", "📝 正在生成精读摘要..."),
+    ("生成 summary.md", "📝 正在生成论文摘要..."),
     ("生成 prior_works.json", "🔗 正在分析前序工作..."),
     ("生成 sci_pattern.json", "🏷️ 正在识别科学范式..."),
     ("已将 prior_works", "✨ 正在整合摘要内容..."),
@@ -40,7 +40,7 @@ _STEP_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _INGEST_STEP_SPECS: dict[str, StepSpec] = {
-    "summary": StepSpec("summary", "生成精读笔记", external="LLM"),
+    "summary": StepSpec("summary", "生成论文摘要", external="LLM"),
     "prior_works": StepSpec("prior_works", "分析前序工作", external="LLM"),
     "sci_pattern": StepSpec("sci_pattern", "识别科学范式", external="LLM"),
 }

@@ -357,7 +357,7 @@ export default function WeChatStudio({
           <p className="page-kicker">Publish</p>
           <h1 className="page-title mt-1">公众号发布</h1>
           <p className="page-subtitle">
-            从精读笔记一键生成标题、摘要、封面和排版，预览确认后写入公众号草稿箱。
+            从论文摘要一键生成标题、导语、封面和排版，预览确认后写入公众号草稿箱。
           </p>
         </div>
         <div className="segmented-control" role="group" aria-label="发布来源">
@@ -367,7 +367,7 @@ export default function WeChatStudio({
             onClick={() => requestNavigation(() => setTab('papers'))}
           >
             <FileText size={15} />
-            论文精读笔记
+            论文摘要
           </button>
           <button
             aria-pressed={tab === 'upload'}
@@ -413,7 +413,7 @@ export default function WeChatStudio({
             <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
               {visiblePapers.length === 0 ? (
                 <p className="px-2 py-6 text-center text-xs text-muted">
-                  没有已生成精读笔记的论文
+                  没有已生成摘要的论文
                 </p>
               ) : (
                 visiblePapers.map((item) => {
@@ -457,7 +457,7 @@ export default function WeChatStudio({
               <Send size={28} className="mb-3 text-moss" />
               <p className="font-serif text-lg text-ink">选择一篇论文开始</p>
               <p className="mt-2 max-w-sm text-sm text-body">
-                左侧列出已经生成精读笔记的论文。也可以在论文详情页点击「发布到公众号」直接跳转到这里。
+                左侧列出已经生成摘要的论文。也可以在论文详情页点击「生成文章」直接跳转到这里。
               </p>
             </div>
           ) : (
@@ -565,7 +565,7 @@ export default function WeChatStudio({
                 {pkg?.stale ? (
                   <div className="alert-warn flex items-center gap-2">
                     <AlertTriangle size={15} />
-                    精读笔记在生成预览之后被修改过，请重新生成预览后再创建草稿。
+                    论文摘要在生成预览之后被修改过，请重新生成预览后再创建草稿。
                   </div>
                 ) : null}
                 {pkg && pkg.warnings.length > 0 ? (
@@ -738,7 +738,7 @@ export default function WeChatStudio({
                           {title || '（无标题）'}
                         </p>
                         <p className="mt-1 text-xs text-muted">
-                          {author || config?.default_author || 'Paper-Wiki'}
+                          {author || config?.default_author || '论文透镜'}
                         </p>
                       </div>
                       <iframe

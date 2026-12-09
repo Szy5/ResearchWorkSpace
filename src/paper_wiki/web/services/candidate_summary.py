@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 
 from paper_wiki.core.config import Settings
-from paper_wiki.discovery.models import RecommendationSnapshot
+from paper_wiki.discovery.models import RankedCandidate, RecommendationSnapshot
 from paper_wiki.discovery.recommend import write_snapshot
 from paper_wiki.ingestion.llm_client import build_llm_client
 from paper_wiki.ingestion.prompt_loader import load_prompt_module, resolve_prompt_path
@@ -18,15 +19,26 @@ def enrich_with_display_summary(
     settings: Settings,
     *,
     prompt_file: str = DEFAULT_PROMPT_FILE,
+    max_trending: int = 12,
 ) -> None:
-    """Generate a short LLM summary for each candidate already in the snapshot.
+    """Generate a concise Chinese one-line highlight for recommended & top trending candidates.
 
-    Only operates on the already-ranked, already-capped ``snapshot.candidates``
-    (e.g. 15 entries), never the full candidate pool, so cost stays bounded to
-    what TodayFeed actually shows. A single candidate's failure is logged and
-    skipped; the card falls back to the raw abstract on the frontend.
+    Deduplicates by arxiv_id so papers appearing in both channels are only summarized once,
+    and runs concurrently with a small worker pool for snappy refresh latency.
     """
-    if not snapshot.candidates:
+    unique_targets: dict[str, list[RankedCandidate]] = {}
+    for cand in snapshot.candidates:
+        if cand.display_summary.strip():
+            continue
+        key = (cand.arxiv_id or cand.title).strip().lower()
+        unique_targets.setdefault(key, []).append(cand)
+    for cand in snapshot.trending_candidates[:max_trending]:
+        if cand.display_summary.strip():
+            continue
+        key = (cand.arxiv_id or cand.title).strip().lower()
+        unique_targets.setdefault(key, []).append(cand)
+
+    if not unique_targets:
         return
 
     prompt_path = resolve_prompt_path(settings.resolved_prompts_dir(), prompt_file)
@@ -35,15 +47,28 @@ def enrich_with_display_summary(
     user_template = prompt_vars["candidate_summary_user_prompt"]
 
     llm = build_llm_client(settings)
-    total = len(snapshot.candidates)
-    for index, candidate in enumerate(snapshot.candidates, start=1):
-        logger.info("正在为候选生成摘要 (%d/%d)", index, total)
-        user = user_template.replace("{PAPER_TITLE}", candidate.title).replace(
-            "{PAPER_ABSTRACT}", candidate.abstract or "（无摘要）"
+    items = list(unique_targets.items())
+    total = len(items)
+
+    def _summarize(key: str, group: list[RankedCandidate]) -> tuple[str, str]:
+        rep = group[0]
+        user = user_template.replace("{PAPER_TITLE}", rep.title).replace(
+            "{PAPER_ABSTRACT}", rep.abstract or "（无摘要）"
         )
-        try:
-            candidate.display_summary = llm.complete(system, user).strip()
-        except Exception as exc:  # noqa: BLE001 - one bad candidate must not abort the batch
-            logger.warning("候选摘要生成失败，回退到原始摘要：title=%s, error=%s", candidate.title, exc)
+        return key, llm.complete(system, user).strip()
+
+    with ThreadPoolExecutor(max_workers=min(4, total)) as pool:
+        futures = {pool.submit(_summarize, key, group): (key, group) for key, group in items}
+        done_count = 0
+        for fut in as_completed(futures):
+            done_count += 1
+            key, group = futures[fut]
+            logger.info("正在为候选生成摘要 (%d/%d)", done_count, total)
+            try:
+                _, text = fut.result()
+                for cand in group:
+                    cand.display_summary = text
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("候选摘要生成失败，回退到原始摘要：title=%s, error=%s", group[0].title, exc)
 
     write_snapshot(snapshot, settings)

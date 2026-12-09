@@ -1,21 +1,28 @@
-"""Minimal OpenAI-compatible Agent Loop with LangSmith Agent Lake tracing."""
+"""Minimal OpenAI-compatible Agent Loop with LangSmith tracing, SSE events, and cancellation."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import json
 import logging
+import ssl
+import time
 from typing import Any
 
 import httpx
 from langsmith import traceable
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from pydantic import BaseModel, Field
 
+from paper_wiki.core import progress
 from paper_wiki.core.config import Settings, get_settings
 from paper_wiki.ingestion.agent.sandbox import PaperSandbox, TOOL_SCHEMAS
 from paper_wiki.ingestion.agent.tracing import current_trace_id, langsmith_trace_scope, maybe_wrap_openai
 
 logger = logging.getLogger(__name__)
+
+EventCallback = Callable[[str, dict[str, Any]], None]
+CancelCheck = Callable[[], bool]
 
 
 class AgentUsage(BaseModel):
@@ -111,7 +118,12 @@ def _accumulate_usage(target: AgentUsage, usage: Any) -> None:
     target.cache_write_tokens += _extract_cache_write_tokens(usage)
 
 
-def _consume_completion(response_or_stream: Any) -> tuple[str, list[dict[str, Any]], Any]:
+def _consume_completion(
+    response_or_stream: Any,
+    *,
+    on_text_delta: Callable[[str], None] | None = None,
+    should_cancel: CancelCheck | None = None,
+) -> tuple[str, list[dict[str, Any]], Any]:
     """Normalize both non-streaming ChatCompletion and SSE chunk streams into (content, tool_calls, usage)."""
     if hasattr(response_or_stream, "choices"):
         message = response_or_stream.choices[0].message
@@ -128,12 +140,22 @@ def _consume_completion(response_or_stream: Any) -> tuple[str, list[dict[str, An
             }
             for tc in raw_tcs
         ]
+        if content and not tool_calls and on_text_delta is not None:
+            on_text_delta(content)
         return content, tool_calls, getattr(response_or_stream, "usage", None)
 
     content_parts: list[str] = []
     tc_map: dict[int, dict[str, Any]] = {}
     final_usage: Any = None
     for chunk in response_or_stream:
+        if should_cancel is not None and should_cancel():
+            close_fn = getattr(response_or_stream, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+            raise progress.JobCancelledError("任务已手动停止。")
         chunk_usage = getattr(chunk, "usage", None)
         if chunk_usage is not None:
             final_usage = chunk_usage
@@ -146,6 +168,8 @@ def _consume_completion(response_or_stream: Any) -> tuple[str, list[dict[str, An
         delta_content = getattr(delta, "content", None)
         if delta_content:
             content_parts.append(delta_content)
+            if not tc_map and on_text_delta is not None:
+                on_text_delta(delta_content)
         for delta_tc in getattr(delta, "tool_calls", None) or []:
             idx = getattr(delta_tc, "index", 0)
             entry = tc_map.setdefault(
@@ -201,6 +225,13 @@ def _build_openai_client(settings: Settings) -> OpenAI:
     return OpenAI(**kwargs)
 
 
+def _preview_tool_output(text: str, limit: int = 420) -> str:
+    clipped = text.strip()
+    if len(clipped) <= limit:
+        return clipped
+    return clipped[:limit].rstrip() + "…"
+
+
 class PaperAgentLoop:
     """Append-only tool-calling loop for exploring a single paper folder."""
 
@@ -226,14 +257,20 @@ class PaperAgentLoop:
         system_prompt: str,
         initial_user_prompt: str,
         sandbox: PaperSandbox,
+        history: list[dict[str, str]] | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        model_override: str | None = None,
+        on_event: EventCallback | None = None,
+        should_cancel: CancelCheck | None = None,
+        final_step_instruction: str | None = None,
     ) -> AgentRunResult:
         """Run the agent loop inside a LangSmith tracing scope and return result + stats."""
-        run_tags = ["paper-wiki", "paper-agent", self.settings.model_name, *(tags or [])]
+        active_model = (model_override or "").strip() or self.settings.model_name
+        run_tags = ["paper-wiki", "paper-agent", active_model, *(tags or [])]
         run_metadata = {
             "slug": slug,
-            "model": self.settings.model_name,
+            "model": active_model,
             "max_steps": self.max_steps,
             **(metadata or {}),
         }
@@ -243,6 +280,11 @@ class PaperAgentLoop:
                 system_prompt=system_prompt,
                 initial_user_prompt=initial_user_prompt,
                 sandbox=sandbox,
+                history=history,
+                model_name=active_model,
+                on_event=on_event,
+                should_cancel=should_cancel,
+                final_step_instruction=final_step_instruction,
             )
 
     @traceable(run_type="chain", name="paper_reader_agent")
@@ -253,27 +295,51 @@ class PaperAgentLoop:
         system_prompt: str,
         initial_user_prompt: str,
         sandbox: PaperSandbox,
+        history: list[dict[str, str]] | None = None,
+        model_name: str | None = None,
+        on_event: EventCallback | None = None,
+        should_cancel: CancelCheck | None = None,
+        final_step_instruction: str | None = None,
     ) -> AgentRunResult:
+        active_model = model_name or self.settings.model_name
+        cancel_fn = should_cancel or progress.is_cancelled
+
+        def emit(event_type: str, **payload: Any) -> None:
+            if on_event is not None:
+                on_event(event_type, payload)
+            else:
+                progress.emit_event(event_type, **payload)
+
+        def ensure_not_cancelled() -> None:
+            if cancel_fn():
+                raise progress.JobCancelledError("任务已手动停止。")
+
         # Append-only messages preserve prefix prompt caching across loop iterations.
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": initial_user_prompt},
         ]
+        for turn in history or []:
+            role = turn.get("role")
+            content = (turn.get("content") or "").strip()
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": initial_user_prompt})
+
         usage = AgentUsage()
         tool_history: list[ToolCallRecord] = []
+        last_step_nudge = (
+            final_step_instruction
+            or "你已达到最大检索步数，请立即基于已读取的材料直接输出最终完整的中文精读 Markdown（不要再调用工具）。"
+        )
 
         for step in range(1, self.max_steps + 1):
+            ensure_not_cancelled()
             is_last_step = step == self.max_steps
             if is_last_step and messages[-1]["role"] == "tool":
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "你已达到最大检索步数，请立即基于已读取的材料直接输出最终完整的中文精读 Markdown（不要再调用工具）。",
-                    }
-                )
+                messages.append({"role": "user", "content": last_step_nudge})
 
             request_kwargs: dict[str, Any] = {
-                "model": self.settings.model_name,
+                "model": active_model,
                 "messages": messages,
                 "temperature": 0.1,
             }
@@ -284,10 +350,44 @@ class PaperAgentLoop:
                 request_kwargs["tools"] = TOOL_SCHEMAS
                 request_kwargs["tool_choice"] = "auto"
 
-            logger.info("Agent Loop 第 %d/%d 步：slug=%s, model=%s", step, self.max_steps, slug, self.settings.model_name)
-            response = self.client.chat.completions.create(**request_kwargs)
-            content_raw, tool_calls, step_usage = _consume_completion(response)
+            logger.info("Agent Loop 第 %d/%d 步：slug=%s, model=%s", step, self.max_steps, slug, active_model)
+            emit("agent.step_started", step=step, max_steps=self.max_steps, model=active_model)
+            emit("agent.thinking", step=step)
+
+            max_attempts = 3
+            content_raw = ""
+            tool_calls: list[dict[str, Any]] = []
+            step_usage: Any = None
+            for attempt in range(1, max_attempts + 1):
+                ensure_not_cancelled()
+                try:
+                    response = self.client.chat.completions.create(**request_kwargs)
+                    content_raw, tool_calls, step_usage = _consume_completion(
+                        response,
+                        on_text_delta=lambda delta: emit("agent.message_delta", step=step, delta=delta),
+                        should_cancel=cancel_fn,
+                    )
+                    break
+                except (APIConnectionError, APITimeoutError, httpx.TransportError, ssl.SSLError) as exc:
+                    if attempt >= max_attempts:
+                        raise
+                    wait_s = min(4.0, 1.5 * attempt)
+                    logger.warning(
+                        "Agent Loop 第 %d 步流式连接抖动（attempt %d/%d），%.1fs 后重试：%s",
+                        step,
+                        attempt,
+                        max_attempts,
+                        wait_s,
+                        exc,
+                    )
+                    emit(
+                        "job.progress",
+                        message=f"第 {step} 步连接抖动，正在自动重试（{attempt}/{max_attempts - 1}）…",
+                    )
+                    time.sleep(wait_s)
+
             _accumulate_usage(usage, step_usage)
+            emit("agent.usage", **usage.model_dump())
             messages.append(_build_assistant_message(content_raw, tool_calls))
 
             if not tool_calls or is_last_step:
@@ -295,6 +395,7 @@ class PaperAgentLoop:
                 if not content:
                     raise ValueError(f"Agent returned empty final content on step {step} for slug={slug}")
                 trace_id = current_trace_id()
+                emit("agent.message", step=step, text=content)
                 logger.info(
                     "Agent Loop 完成：slug=%s, steps=%d, tool_calls=%d, prompt_tokens=%d, cached_tokens=%d, cache_write_tokens=%d, completion_tokens=%d, trace_id=%s",
                     slug,
@@ -315,7 +416,9 @@ class PaperAgentLoop:
                 )
 
             for tc in tool_calls:
+                ensure_not_cancelled()
                 tool_name = tc["function"]["name"]
+                tool_call_id = tc.get("id") or f"call-{step}-{usage.tool_calls + 1}"
                 raw_args = tc["function"]["arguments"] or "{}"
                 try:
                     parsed_args = json.loads(raw_args)
@@ -324,10 +427,34 @@ class PaperAgentLoop:
                 except (json.JSONDecodeError, ValueError) as exc:
                     tool_output = f"Error: Invalid JSON arguments for {tool_name}: {exc}"
                     parsed_args = {}
+                    emit(
+                        "agent.tool_use",
+                        step=step,
+                        tool_call_id=tool_call_id,
+                        name=tool_name,
+                        arguments=parsed_args,
+                    )
                 else:
+                    emit(
+                        "agent.tool_use",
+                        step=step,
+                        tool_call_id=tool_call_id,
+                        name=tool_name,
+                        arguments=parsed_args,
+                    )
                     tool_output = _execute_sandbox_tool(sandbox, tool_name, parsed_args)
 
                 usage.tool_calls += 1
+                is_error = tool_output.startswith("Error:")
+                emit(
+                    "agent.tool_result",
+                    step=step,
+                    tool_call_id=tool_call_id,
+                    name=tool_name,
+                    output_chars=len(tool_output),
+                    preview=_preview_tool_output(tool_output),
+                    is_error=is_error,
+                )
                 tool_history.append(
                     ToolCallRecord(
                         step=step,

@@ -245,6 +245,55 @@ class PaperSandbox:
         footer = f"\n[Note: {'; '.join(notes)}]" if notes else ""
         return f"{header}\n" + "\n".join(out_lines) + footer
 
+    def read_snippet(
+        self,
+        path: str,
+        start_line: int = 1,
+        end_line: int | None = None,
+        *,
+        context_padding: int = 0,
+        max_lines: int = 200,
+    ) -> dict[str, Any]:
+        """Read a structured, line-numbered snippet for UI provenance display."""
+        virtual_path, real_path = self._resolve_file(path)
+        if not real_path.is_file():
+            raise FileNotFoundError(f"Source file not found: {virtual_path}")
+        if real_path.suffix.lower() not in READABLE_TEXT_EXTENSIONS:
+            raise ValueError(f"Unsupported source file type: {virtual_path}")
+
+        all_lines = self._read_text_lines(real_path)
+        total = len(all_lines)
+        highlight_start = max(1, start_line)
+        highlight_end = max(highlight_start, end_line if end_line is not None else highlight_start)
+
+        if total == 0:
+            return {
+                "path": virtual_path,
+                "line_start": 1,
+                "line_end": 0,
+                "highlight_start": highlight_start,
+                "highlight_end": highlight_end,
+                "total_lines": 0,
+                "lines": [],
+            }
+
+        window_start = max(1, highlight_start - max(0, context_padding))
+        requested_end = min(total, highlight_end + max(0, context_padding))
+        window_end = min(total, max(window_start, requested_end), window_start + max(10, max_lines) - 1)
+
+        return {
+            "path": virtual_path,
+            "line_start": window_start,
+            "line_end": window_end,
+            "highlight_start": min(highlight_start, total),
+            "highlight_end": min(highlight_end, total),
+            "total_lines": total,
+            "lines": [
+                {"line": line_no, "text": all_lines[line_no - 1]}
+                for line_no in range(window_start, window_end + 1)
+            ],
+        }
+
     def grep_files(
         self,
         pattern: str,

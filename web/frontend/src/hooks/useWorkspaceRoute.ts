@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigationGuard } from '../context/NavigationGuard'
 export type WorkspaceRoute = {
-  view: 'home' | 'papers' | 'manage' | 'publish'
+  view: 'home' | 'papers' | 'lineage' | 'manage' | 'publish'
   slug?: string
   q?: string
   document?: string
@@ -12,7 +12,7 @@ export function parseRoute(hash = window.location.hash): WorkspaceRoute {
     const [path, search = ''] = hash.replace(/^#\/?/, '').split('?')
     const parts = path.split('/')
     const params = new URLSearchParams(search)
-    const view = ['papers', 'manage', 'publish'].includes(parts[0])
+    const view = ['papers', 'lineage', 'manage', 'publish'].includes(parts[0])
       ? (parts[0] as WorkspaceRoute['view'])
       : 'home'
     return {

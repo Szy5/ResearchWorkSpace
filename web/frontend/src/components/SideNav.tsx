@@ -1,5 +1,13 @@
 import { ReactElement } from 'react'
-import { BookOpen, ListTodo, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import {
+  Aperture,
+  ListTodo,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Sun
+} from 'lucide-react'
+
 export type SideNavItem = {
   key: string
   label: string
@@ -7,6 +15,7 @@ export type SideNavItem = {
   active: boolean
   onClick: () => void
 }
+
 type Props = {
   items: SideNavItem[]
   onBrandClick: () => void
@@ -15,7 +24,10 @@ type Props = {
   onOpenActivity?: () => void
   collapsed?: boolean
   onToggle?: () => void
+  theme?: 'light' | 'dark'
+  onToggleTheme?: () => void
 }
+
 export default function SideNav({
   items,
   onBrandClick,
@@ -23,7 +35,9 @@ export default function SideNav({
   activityActive,
   onOpenActivity,
   collapsed,
-  onToggle
+  onToggle,
+  theme = 'light',
+  onToggleTheme
 }: Props) {
   return (
     <nav
@@ -33,21 +47,23 @@ export default function SideNav({
       <button
         className="brand"
         onClick={onBrandClick}
-        aria-label="Paper-Wiki 发现页"
+        aria-label="论文透镜 发现页"
       >
-        <BookOpen size={23} />
-        <span className="nav-label">
-          Paper<span className="font-normal text-muted"> / </span>Wiki
+        <span className="brand-mark" aria-hidden="true">
+          <Aperture size={17} strokeWidth={2.2} />
+        </span>
+        <span className="nav-label brand-wordmark">
+          论文<span className="text-moss">透镜</span>
         </span>
       </button>
-      <p className="nav-section-label nav-label">个人研究工作台</p>
+
       <div className="nav-items">
         {items
           .filter((item) => item.key !== 'manage')
           .map((item) => (
             <button
               key={item.key}
-              className={`side-nav-button ${item.active ? 'is-active' : ''} ${item.key === 'review' ? 'nav-review' : ''}`}
+              className={`side-nav-button ${item.active ? 'is-active' : ''}`}
               title={item.label}
               aria-label={item.label}
               aria-current={item.active ? 'page' : undefined}
@@ -58,6 +74,7 @@ export default function SideNav({
             </button>
           ))}
       </div>
+
       <div className="nav-footer">
         {onOpenActivity && (
           <button
@@ -66,7 +83,7 @@ export default function SideNav({
             aria-label="任务中心"
             onClick={onOpenActivity}
           >
-            <span className="relative">
+            <span className="relative flex items-center justify-center">
               <ListTodo size={17} />
               {activityActive && <i className="task-dot" />}
             </span>
@@ -90,6 +107,19 @@ export default function SideNav({
               <span className="nav-label">{item.label}</span>
             </button>
           ))}
+        {onToggleTheme && (
+          <button
+            className="side-nav-button"
+            onClick={onToggleTheme}
+            title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
+            aria-label={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
+          >
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+            <span className="nav-label">
+              {theme === 'dark' ? '浅色模式' : '深色模式'}
+            </span>
+          </button>
+        )}
         <button
           className="side-nav-button sidebar-toggle"
           onClick={onToggle}
@@ -97,17 +127,12 @@ export default function SideNav({
           aria-label={collapsed ? '展开导航' : '收起导航'}
         >
           {collapsed ? (
-            <PanelLeftOpen size={16} />
+            <PanelLeftOpen size={17} />
           ) : (
-            <PanelLeftClose size={16} />
+            <PanelLeftClose size={17} />
           )}
-          <span className="nav-label text-xs">收起侧栏</span>
+          <span className="nav-label">收起导航</span>
         </button>
-        <p className="nav-footnote nav-label">
-          好论文，慢慢读。
-          <br />
-          <span>知识留在你的本地。</span>
-        </p>
       </div>
     </nav>
   )

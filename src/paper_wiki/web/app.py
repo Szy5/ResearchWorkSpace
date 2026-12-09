@@ -8,11 +8,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from paper_wiki.core.config import Settings, get_settings
+from paper_wiki.ingestion.agent.qa_agent import PaperQAAgent
 from paper_wiki.ingestion.pipeline import IngestPipeline
 from paper_wiki.web.error_handlers import register_error_handlers
 from paper_wiki.web.middleware import RequestIDMiddleware
-from paper_wiki.web.routers import jobs, markdown_publishing, papers, publish, recommendations, search, wechat
+from paper_wiki.web.routers import jobs, lineage, markdown_publishing, papers, publish, recommendations, search, wechat
 from paper_wiki.web.services.job_manager import JobManager
+from paper_wiki.web.services.lineage_service import LiveLineageService
 from paper_wiki.web.services.paper_repository import PaperRepository
 
 
@@ -20,6 +22,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     pipeline_factory: Callable[[], IngestPipeline] | None = None,
+    qa_agent_factory: Callable[[], PaperQAAgent] | None = None,
     job_manager: JobManager | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
@@ -35,8 +38,10 @@ def create_app(
     app = FastAPI(title="Paper-Wiki Web", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved_settings
     app.state.paper_repository = PaperRepository(resolved_settings)
+    app.state.lineage_service = LiveLineageService(resolved_settings)
     app.state.job_manager = resolved_job_manager
     app.state.pipeline_factory = pipeline_factory or (lambda: IngestPipeline(settings=resolved_settings))
+    app.state.qa_agent_factory = qa_agent_factory or (lambda: PaperQAAgent(settings=resolved_settings))
 
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(
@@ -48,6 +53,7 @@ def create_app(
     )
     register_error_handlers(app)
     app.include_router(papers.router)
+    app.include_router(lineage.router)
     app.include_router(jobs.router)
     app.include_router(publish.router)
     app.include_router(recommendations.router)

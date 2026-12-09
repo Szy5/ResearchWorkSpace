@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import ssl
+import time
 from abc import ABC, abstractmethod
 from typing import TypeVar
 
 import httpx
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from paper_wiki.core.config import Settings, get_settings
@@ -155,16 +157,28 @@ class OpenAIClient(LLMClient):
         )
 
     def complete(self, system: str, user: str) -> str:
-        """执行一次 chat completion，返回纯文本内容。"""
+        """执行一次 chat completion，返回纯文本内容（对瞬时网络/SSL 抖动自动重试）。"""
         logger.info("开始调用 LLM：model=%s", self.settings.model_name)
-        response = self.client.chat.completions.create(
-            model=self.settings.model_name,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            temperature=0.1,
-        )
+        max_attempts = 3
+        response = None
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.settings.model_name,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    temperature=0.1,
+                )
+                break
+            except (APIConnectionError, APITimeoutError, httpx.TransportError, ssl.SSLError) as exc:
+                if attempt >= max_attempts:
+                    raise
+                wait_s = min(4.0, 1.5 * attempt)
+                logger.warning("LLM 调用连接抖动（attempt %d/%d），%.1fs 后重试：%s", attempt, max_attempts, wait_s, exc)
+                time.sleep(wait_s)
+        assert response is not None
         content = response.choices[0].message.content
         if not content:
             logger.error("LLM 返回空内容：model=%s", self.settings.model_name)

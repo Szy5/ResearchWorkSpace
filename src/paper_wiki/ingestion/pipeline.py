@@ -14,6 +14,7 @@ from filelock import FileLock
 from paper_wiki.assets.builder import PaperAssetsBuilder
 from paper_wiki.assets.models import AssetsManifest, PaperAssetsBundle
 from paper_wiki.assets.reader import AssetsReader
+from paper_wiki.core import progress
 from paper_wiki.core.config import Settings, get_settings
 from paper_wiki.core.models import IngestResult, PriorWorksDoc, SciPatternDoc
 from paper_wiki.ingestion.agent.summary_agent import AgentSummaryGenerator, DEFAULT_AGENT_SUMMARY_PROMPT
@@ -141,6 +142,7 @@ class IngestPipeline:
                 raise FileExistsError(f"{path} already exists. Use overwrite=True or --overwrite.")
 
         # 先生成/复用通用 assets，再通过 canonical bundle 供所选 generator 消费。
+        progress.check_cancelled()
         total_steps = len(selected_steps) + 1
         logger.info("步骤 1/%d：构建 Layer1 通用 assets", total_steps)
         if manifest_path.exists():
@@ -160,6 +162,7 @@ class IngestPipeline:
         with TemporaryDirectory(prefix=".ingest-", dir=artifact_dir) as staging:
             staging_dir = Path(staging)
             for index, step in enumerate(selected_steps, start=2):
+                progress.check_cancelled()
                 logger.info("步骤 %d/%d：生成 %s（mode=%s）", index, total_steps, step.filename, normalized_mode)
                 if step.target == "summary" and normalized_mode == "agent":
                     agent_gen = self._get_agent_summary_generator()
@@ -174,7 +177,7 @@ class IngestPipeline:
                 else:
                     artifact = step.generate(bundle, step.prompt_file)
                 if step.target == "prior_works" and isinstance(artifact, PriorWorksDoc):
-                    artifact = self._backfill_prior_works(artifact)
+                    artifact = self._backfill_prior_works(artifact, references=bundle.references)
                 (staging_dir / step.filename).write_text(step.serialize(artifact), encoding="utf-8")
                 generated_paths[step.target] = artifact_dir / step.filename
                 generated_artifacts[step.target] = artifact
@@ -220,14 +223,24 @@ class IngestPipeline:
             agent_stats=agent_stats,
         )
 
-    def _backfill_prior_works(self, artifact: PriorWorksDoc) -> PriorWorksDoc:
-        """用 arXiv 检索结果静默回填 prior_works 的 title/authors/year/arxiv_id。
+    def _backfill_prior_works(
+        self,
+        artifact: PriorWorksDoc,
+        *,
+        references: list[Any] | None = None,
+    ) -> PriorWorksDoc:
+        """用本地参考文献 + 批量 arXiv ID 真伪校验 + 标题检索回填 prior_works。
 
         属于生成流程的一环，用户无感知；即使回填过程整体出错，也只记录 warning 并
         返回原始 artifact，不应中断 ingest。
         """
         try:
-            return backfill_prior_works_from_arxiv(artifact, self.settings)
+            return backfill_prior_works_from_arxiv(
+                artifact,
+                self.settings,
+                references=references,
+                verify_existing_ids=True,
+            )
         except Exception as exc:
             logger.warning("先前工作 arXiv 回填整体失败，保留原始抽取结果：%s", exc)
             return artifact

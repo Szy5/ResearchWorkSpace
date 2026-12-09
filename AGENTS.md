@@ -6,7 +6,7 @@ This repository is a personal research-paper knowledge base. The default develop
 
 - Layer 0: read-only raw paper assets under `KnowledgeBase/raw/{paper-slug}/`.
 - Layer 1: generated per-paper artifacts under `KnowledgeBase/artifacts/{paper-slug}/`.
-- Layer 2 local graph snapshots live under `KnowledgeBase/graph_state/` and `KnowledgeBase/graph_updates/`.
+- Live Lineage: zero-server in-memory `NetworkX` graph derived directly from `KnowledgeBase/artifacts/` (legacy Neo4j / `graph_state/` / `graph_updates/` retired).
 - Prompt templates stay at repo-root `prompts/` (code assets, not runtime paper data).
 
 Some Layer 2 graph and publishing utilities already exist. Maintain them only when the user explicitly asks for graph/publishing work. Do not implement new Layer 2 (`wiki/`) or Layer 3 (`retrieval/`, `api/`) phases unless the user explicitly asks for that phase.

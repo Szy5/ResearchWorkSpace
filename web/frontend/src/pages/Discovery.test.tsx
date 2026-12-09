@@ -37,6 +37,25 @@ describe('Discovery interactions', () => {
         const path = String(url)
         if (path.startsWith('/api/recommendations/today'))
           return Response.json(snapshot)
+        if (path === '/api/recommendations/state')
+          return Response.json({
+            bookmarks: {},
+            seen_ids: {},
+            dismissed_ids: {},
+            liked_ids: {},
+            saved_later: []
+          })
+        if (path.startsWith('/api/recommendations/trending'))
+          return Response.json([
+            {
+              ...candidate,
+              arxiv_id: '2612.99999',
+              title: 'Trending Frontier Paper',
+              source: 'hf_daily',
+              upvotes: 142,
+              reason: 'HF 今日热门 · 142 赞'
+            }
+          ])
         if (path.startsWith('/api/jobs?')) return Response.json([])
         if (path.startsWith('/api/search')) return Response.json([candidate])
         return Response.json({ detail: 'not found' }, { status: 404 })
@@ -127,21 +146,26 @@ describe('Discovery interactions', () => {
     expect(onOpenPaper).toHaveBeenCalledWith('1706.03762')
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
-  test('arxiv URLs use the explicit add flow and optional immediate generation', async () => {
+  test('arxiv URLs default to one-click ingest and show instant preview', async () => {
     const base = fetch
     const onIngested = vi.fn()
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (String(url) === '/api/search/arxiv/1706.03762') {
+          return Response.json(candidate)
+        }
         if (String(url) === '/api/papers/fetch') {
           expect(JSON.parse(String(init?.body))).toMatchObject({
             arxiv_id: '1706.03762',
-            and_ingest: true
+            and_ingest: true,
+            mode: 'agent'
           })
-          return Response.json({ job_id: 'fetch-1' })
+          return Response.json({ job_id: 'fetch-1', status: 'running' })
         }
         if (String(url) === '/api/jobs/fetch-1')
           return Response.json({
+            job_id: 'fetch-1',
             status: 'succeeded',
             result: { slug: '1706.03762' }
           })
@@ -156,9 +180,120 @@ describe('Discovery interactions', () => {
       screen.getByRole('textbox'),
       'https://arxiv.org/abs/1706.03762'
     )
-    await user.click(screen.getByLabelText(/下载后立即生成/))
-    await user.click(screen.getByRole('button', { name: '添加论文' }))
+    await screen.findByLabelText('arXiv 论文即时预览')
+    expect(screen.getByLabelText(/下载后立即生成/)).toBeChecked()
+    await user.click(screen.getByRole('button', { name: '一键入库并生成摘要' }))
     await waitFor(() => expect(onIngested).toHaveBeenCalledWith('1706.03762'))
+  })
+  test('dismissing a recommendation removes it and surfaces undo', async () => {
+    const base = fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        if (String(url) === '/api/recommendations/dismiss') {
+          return Response.json({
+            bookmarks: {},
+            seen_ids: {},
+            dismissed_ids: { '1706.03762': '2026-11-30T00:00:00Z' }
+          })
+        }
+        return base(url, init)
+      })
+    )
+    const user = userEvent.setup()
+    render(
+      <Home stagedKeys={new Set()} onStage={vi.fn()} onIngested={vi.fn()} />
+    )
+    await user.click(
+      await screen.findByRole('button', { name: /不感兴趣 Attention Is All You Need/ })
+    )
+    expect(await screen.findByText(/标记为不感兴趣/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '撤销' })).toBeInTheDocument()
+  })
+  test('displays unreadable source health alert explicitly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL) => {
+        const path = String(url)
+        if (path.startsWith('/api/recommendations/today'))
+          return Response.json({
+            ...snapshot,
+            candidates: [],
+            source_statuses: [
+              {
+                source: 'arxiv',
+                status: 'unreadable',
+                message: 'arXiv timeout',
+                item_count: 0
+              }
+            ]
+          })
+        if (path.startsWith('/api/jobs?')) return Response.json([])
+        return Response.json({ detail: 'not found' }, { status: 404 })
+      })
+    )
+    render(
+      <Home stagedKeys={new Set()} onStage={vi.fn()} onIngested={vi.fn()} />
+    )
+    expect(await screen.findByText(/部分数据源本次不可读/)).toBeInTheDocument()
+    expect(screen.getByText(/arXiv timeout/)).toBeInTheDocument()
+  })
+  test('switches between For You, Trending, and Read Later channels with like and save actions', async () => {
+    const base = fetch
+    let savedLater: unknown[] = []
+    let likedIds: Record<string, string> = {}
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(url)
+        if (path === '/api/recommendations/like' && init?.method === 'POST') {
+          likedIds = { '1706.03762': '2026-12-05T00:00:00Z' }
+          return Response.json({
+            bookmarks: {},
+            seen_ids: {},
+            dismissed_ids: {},
+            liked_ids: likedIds,
+            saved_later: savedLater
+          })
+        }
+        if (path === '/api/recommendations/saved' && init?.method === 'POST') {
+          const body = JSON.parse(String(init.body))
+          savedLater = [{ ...body, saved_at: '2026-12-05T00:00:00Z' }]
+          return Response.json({
+            bookmarks: {},
+            seen_ids: {},
+            dismissed_ids: {},
+            liked_ids: likedIds,
+            saved_later: savedLater
+          })
+        }
+        return base(url, init)
+      })
+    )
+
+    const user = userEvent.setup()
+    render(
+      <Home stagedKeys={new Set()} onStage={vi.fn()} onIngested={vi.fn()} />
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: /相关 Attention Is All You Need/ })
+    )
+    expect(
+      screen.getByRole('button', { name: /相关 Attention Is All You Need/ })
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(
+      screen.getByRole('button', { name: /稍后读 Attention Is All You Need/ })
+    )
+
+    await user.click(screen.getByRole('tab', { name: /今日热门/ }))
+    expect(await screen.findByText('Trending Frontier Paper')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('tab', { name: /稍后读/ }))
+    expect(
+      await screen.findByRole('button', { name: 'Attention Is All You Need' })
+    ).toBeInTheDocument()
   })
   test.each([
     ['1706.03762', '1706.03762'],

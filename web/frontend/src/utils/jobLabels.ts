@@ -4,6 +4,7 @@ const TARGET_LABELS: Record<string, string> = {
   ingest: '生成产物',
   fetch: '拉取论文',
   fetch_and_ingest: '拉取并生成',
+  paper_qa: '论文问答',
   recommend_refresh: '刷新推荐',
   render_blog_html: '生成 HTML',
   markdown_publish: '公众号上传',
@@ -25,6 +26,8 @@ export function jobStatusLabel(status: JobResponse['status']): string {
       return '已完成'
     case 'failed':
       return '失败'
+    case 'cancelled':
+      return '已停止'
     default:
       return status
   }

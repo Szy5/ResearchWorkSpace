@@ -122,6 +122,30 @@ class Settings(BaseSettings):
         default="avsolatorio/GIST-small-Embedding-v0",
         validation_alias=AliasChoices("RECOMMEND_EMBEDDING_MODEL"),
     )
+    typesafe_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("TYPESAFE_API_KEY", "JEV_API_KEY"),
+    )
+    typesafe_base_url: str = Field(
+        default="https://api.typesafe.ai/v1/systemone",
+        validation_alias=AliasChoices("TYPESAFE_BASE_URL", "JEV_BASE_URL"),
+    )
+    jev_model_name: str = Field(
+        default="jev-1.14.0",
+        validation_alias=AliasChoices("JEV_MODEL_NAME"),
+    )
+    jev_timeout_seconds: float = Field(
+        default=15.0,
+        validation_alias=AliasChoices("JEV_TIMEOUT_SECONDS"),
+    )
+    jev_max_candidates: int = Field(
+        default=40,
+        validation_alias=AliasChoices("JEV_MAX_CANDIDATES"),
+    )
+    jev_max_workers: int = Field(
+        default=8,
+        validation_alias=AliasChoices("JEV_MAX_WORKERS"),
+    )
     max_llm_retries: int = 3
     request_timeout_seconds: float = Field(
         default=300.0,

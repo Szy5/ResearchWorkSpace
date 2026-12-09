@@ -13,13 +13,11 @@ from paper_wiki.core.logging import configure_logging
 from paper_wiki.discovery import recommend as recommend_service
 from paper_wiki.discovery import search as discovery_search
 from paper_wiki.discovery.exceptions import DiscoveryError, RecommendError
-from paper_wiki.graph.neo4j_store import Neo4jGraphStore, load_graph_event
-from paper_wiki.graph.planner import GraphPlanner
-from paper_wiki.graph.state_store import GraphStateStore
 from paper_wiki.ingestion.agent.summary_agent import DEFAULT_AGENT_SUMMARY_PROMPT
 from paper_wiki.ingestion.generators.summary_generator import DEFAULT_SUMMARY_PROMPT
 from paper_wiki.ingestion.latex_parser import LaTeXParser
 from paper_wiki.ingestion.pipeline import INGEST_MODES, IngestPipeline, TARGET_ALIASES
+from paper_wiki.ingestion.prior_works_backfill import repair_library_prior_works
 from paper_wiki.publishing.cursor_render import render_blog_html
 from paper_wiki.publishing.exceptions import PublishingError
 from paper_wiki.publishing.models import WeChatDraftOptions
@@ -27,7 +25,7 @@ from paper_wiki.publishing.wechat_publisher import publish_artifact_html_to_wech
 from paper_wiki.web.services.paper_repository import PaperRepository
 
 app = typer.Typer(help="Paper-Wiki Layer0/Layer1 tools.")
-graph_app = typer.Typer(help="Paper-Wiki Layer2 scientific discovery graph tools.")
+lineage_app = typer.Typer(help="Paper-Wiki lightweight NetworkX lineage & prior-works repair tools.")
 publish_app = typer.Typer(help="Publish generated artifacts to external channels.")
 recommend_app = typer.Typer(help="Paper-Wiki discovery recommendation tools.")
 logger = logging.getLogger(__name__)
@@ -238,15 +236,6 @@ def _run_assets_for_slugs(slugs: list[str], *, overwrite: bool, verbose: bool) -
     if failures:
         print(f"[red]Failed to generate assets for {len(failures)} slug(s): {', '.join(failures)}[/red]")
         raise typer.Exit(code=1)
-
-
-def _build_graph_planner() -> GraphPlanner:
-    settings = get_settings()
-    return GraphPlanner(
-        settings.resolved_artifacts_dir(),
-        settings.resolved_graph_state_dir(),
-        settings.resolved_graph_updates_dir(),
-    )
 
 
 @app.command()
@@ -469,84 +458,33 @@ def recommend_run(
     print(f"- degraded: {snapshot.degraded}")
 
 
-@graph_app.command("plan")
-def graph_plan(
-    slugs: list[str] | None = typer.Argument(None, help="一个或多个 reviewed artifacts/{slug} 目录名；与 --all 二选一。"),
-    all_reviewed: bool = typer.Option(
-        False, "--all", help="扫描 artifacts/ 下所有 meta_reviewed 且 prior_works_reviewed 的论文并全部 plan。"
-    ),
-    include_unreviewed: bool = typer.Option(False, "--include-unreviewed", help="允许为未 review 的 artifact 生成图谱事件。"),
+@lineage_app.command("repair")
+def lineage_repair(
+    dry_run: bool = typer.Option(False, "--dry-run", help="只预览修复统计，不写回 prior_works.json。"),
+    online_verify: bool = typer.Option(True, "--online-verify/--no-online-verify", help="批量校验 arXiv ID 真伪并规范化标题。"),
+    backfill_titles: bool = typer.Option(False, "--backfill-titles", help="对仍缺少 arXiv ID 的前作按标题在线反查 arXiv。"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="输出 DEBUG 级别日志和异常堆栈。"),
 ) -> None:
-    """从 reviewed artifacts 生成 Layer2 图谱快照和增量 JSONL 事件。"""
-    configure_logging(verbose)
-
-    if all_reviewed:
-        if slugs:
-            print("[red]--all 不能与显式传入的 slug 同时使用[/red]")
-            raise typer.Exit(code=1)
-        try:
-            slugs = discover_reviewed_slugs(get_settings().resolved_artifacts_dir())
-        except Exception as exc:
-            logger.exception("graph plan --all 扫描失败") if verbose else logger.error("graph plan --all 扫描失败：%s", exc)
-            raise typer.Exit(code=1) from exc
-        print(f"[cyan]Found {len(slugs)} reviewed paper(s) to plan.[/cyan]")
-    elif not slugs:
-        print("[red]请至少提供一个 slug，或使用 --all[/red]")
-        raise typer.Exit(code=1)
-
-    planner = _build_graph_planner()
-    failures: list[str] = []
-
-    for slug in slugs:
-        try:
-            result = planner.plan_slug(slug, include_unreviewed=include_unreviewed)
-            print(f"[green]Planned graph updates for {slug}[/green]")
-            print(f"- events: {len(result.events)}")
-            print(f"- papers: {len(result.paper_keys)}")
-            print(f"- relations: {len(result.relation_keys)}")
-            print(f"- authors: {len(result.author_keys)}")
-            print(f"- patterns: {len(result.pattern_ids)}")
-        except Exception as exc:
-            failures.append(slug)
-            if verbose:
-                logger.exception("graph plan 执行失败：slug=%s", slug)
-            else:
-                logger.error("graph plan 执行失败：slug=%s, error=%s", slug, exc)
-
-    if failures:
-        print(f"[red]Failed to plan graph updates for {len(failures)} slug(s): {', '.join(failures)}[/red]")
-        raise typer.Exit(code=1)
-
-
-@graph_app.command("apply")
-def graph_apply(
-    since_checkpoint: bool = typer.Option(True, "--since-checkpoint/--from-start", help="默认只应用未处理的 JSONL 事件。"),
-    verbose: bool = typer.Option(False, "--verbose", "-v", help="输出 DEBUG 级别日志和异常堆栈。"),
-) -> None:
-    """把图谱 JSONL 增量事件幂等写入 Neo4j。"""
+    """批量清洗并核验存量论文库的 prior_works.json（参考文献对齐 + arXiv 真伪校验）。"""
     configure_logging(verbose)
     settings = get_settings()
-    store = GraphStateStore(settings.resolved_graph_state_dir(), settings.resolved_graph_updates_dir())
-    lines = store.load_events()
-    checkpoint = store.load_checkpoint()
-    start_index = checkpoint.applied_line_count if since_checkpoint else 0
-    pending_lines = lines[start_index:]
-    if not pending_lines:
-        print("[yellow]No pending graph events to apply.[/yellow]")
-        return
-
-    graph_store = Neo4jGraphStore(settings)
-    try:
-        graph_store.ensure_schema()
-        for line in pending_lines:
-            graph_store.apply_event(load_graph_event(line))
-    finally:
-        graph_store.close()
-
-    checkpoint.applied_line_count = len(lines) if since_checkpoint else len(lines)
-    store.save_checkpoint(checkpoint)
-    print(f"[green]Applied {len(pending_lines)} graph event(s) to Neo4j[/green]")
+    stats = repair_library_prior_works(
+        settings.resolved_artifacts_dir(),
+        settings,
+        dry_run=dry_run,
+        online_verify_ids=online_verify,
+        online_title_backfill=backfill_titles,
+    )
+    mode = "DRY RUN" if dry_run else "APPLIED"
+    print(f"[green]Prior works repair ({mode}) completed[/green]")
+    print(f"- papers scanned: {stats.papers_scanned}, modified: {stats.papers_modified}")
+    print(f"- entries scanned: {stats.entries_scanned}")
+    print(f"- dirty IDs cleaned: {stats.dirty_ids_cleaned}")
+    print(f"- aligned to local references.json: {stats.ref_aligned}")
+    print(f"- arXiv IDs verified: {stats.ids_verified}")
+    print(f"- hallucinated arXiv IDs caught: {stats.hallucinated_ids_caught}")
+    print(f"- titles canonicalized: {stats.titles_canonicalized}")
+    print(f"- missing IDs backfilled: {stats.ids_backfilled}")
 
 
 @publish_app.command("render-html")
@@ -647,7 +585,7 @@ def serve_web(
 
 
 app.add_typer(publish_app, name="publish")
-app.add_typer(graph_app, name="graph")
+app.add_typer(lineage_app, name="lineage")
 app.add_typer(recommend_app, name="recommend")
 
 

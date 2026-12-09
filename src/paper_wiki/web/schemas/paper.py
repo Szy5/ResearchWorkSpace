@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 from pydantic import field_validator
 
+from paper_wiki.assets.lint import PaperLintReport
 from paper_wiki.core.enums import ContributionType, PriorWorkRole
+from paper_wiki.ingestion.agent.qa_agent import QAExchange, QASession
 from paper_wiki.ingestion.pipeline import TARGET_ALIASES
 
 
@@ -56,6 +58,36 @@ class PaperDetail(BaseModel):
     references_count: int = 0
     figures_count: int = 0
     sections_count: int = 0
+    has_pdf: bool = False
+    lint: PaperLintReport | None = None
+
+
+class SourceLineDTO(BaseModel):
+    line: int
+    text: str
+
+
+class SourceSnippetResponse(BaseModel):
+    path: str
+    line_start: int
+    line_end: int
+    highlight_start: int
+    highlight_end: int
+    total_lines: int
+    lines: list[SourceLineDTO] = Field(default_factory=list)
+
+
+class PaperAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    selected_excerpt: str | None = None
+    model: str | None = None
+    session_id: str | None = None
+
+
+class PaperQAHistoryResponse(BaseModel):
+    slug: str
+    exchanges: list[QAExchange] = Field(default_factory=list)
+    sessions: list[QASession] = Field(default_factory=list)
 
 
 class PaperMetaPatch(BaseModel):
@@ -98,6 +130,7 @@ class IngestRequest(BaseModel):
     expected_updated_at: str | None = None
     overwrite: bool = False
     only: list[str] | None = None
+    mode: Literal["workflow", "agent"] | None = None
     summary_prompt: str | None = None
     prior_works_prompt: str | None = "prior_work_prompt.py"
     sci_pattern_prompt: str | None = "sci_pattern_classify_prompt.py"

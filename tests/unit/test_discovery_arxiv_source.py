@@ -102,6 +102,27 @@ def test_daily_candidates_normalizes_oai_style_rss_ids(monkeypatch, tmp_path: Pa
     assert candidates[0].url == "https://arxiv.org/abs/2607.10562"
 
 
+def test_daily_candidates_falls_back_to_api_when_rss_is_empty(monkeypatch, tmp_path: Path) -> None:
+    empty_feed = '<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+    calls: list[str] = []
+
+    def fake_get(url: str, *args, **kwargs):
+        calls.append(url)
+        if "rss.arxiv.org" in url:
+            return FakeResponse(text=empty_feed)
+        return FakeResponse(text=ATOM)
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+
+    candidates = arxiv_source.daily_candidates("cs.AI", settings=settings)
+
+    assert len(calls) == 2
+    assert "export.arxiv.org" in calls[1]
+    assert len(candidates) >= 1
+
+
 def test_normalize_arxiv_id_strips_oai_prefix() -> None:
     assert arxiv_source.normalize_arxiv_id("oai:arXiv.org:2607.10562") == "2607.10562"
     assert arxiv_source.normalize_arxiv_id("oai:arXiv.org:2607.10562v3") == "2607.10562"

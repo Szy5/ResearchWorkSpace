@@ -34,6 +34,95 @@ export type PaperMetaDTO = {
   blog_html_generated_at: string | null
 }
 
+export type LintSourceHint = {
+  path: string
+  line_start: number
+  line_end?: number | null
+}
+
+export type LintFinding = {
+  code: string
+  severity: 'error' | 'warn' | 'info'
+  title: string
+  detail: string
+  action_target: 'summary' | 'meta' | 'prior_works' | 'source' | 'none'
+  source_hint?: LintSourceHint | null
+}
+
+export type PaperLintReport = {
+  status: 'pass' | 'warn' | 'error'
+  score: number
+  passed_checks: string[]
+  findings: LintFinding[]
+  stats: Record<string, number>
+}
+
+export type SourceLine = {
+  line: number
+  text: string
+}
+
+export type SourceSnippet = {
+  path: string
+  line_start: number
+  line_end: number
+  highlight_start: number
+  highlight_end: number
+  total_lines: number
+  lines: SourceLine[]
+}
+
+export type AgentUsage = {
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  cached_tokens: number
+  cache_write_tokens: number
+  llm_calls: number
+  tool_calls: number
+}
+
+export type QACitation = {
+  raw_tag: string
+  path: string
+  line_start: number
+  line_end: number
+}
+
+export type QAToolTrace = {
+  step: number
+  name: string
+  arguments: Record<string, unknown>
+  output_chars: number
+}
+
+export type QASession = {
+  session_id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export type QAExchange = {
+  exchange_id: string
+  session_id?: string
+  question: string
+  selected_excerpt?: string | null
+  answer: string
+  citations: QACitation[]
+  tool_history: QAToolTrace[]
+  usage: AgentUsage
+  trace_id?: string | null
+  model: string
+  created_at: string
+}
+
+export type PaperQAHistory = {
+  slug: string
+  exchanges: QAExchange[]
+  sessions?: QASession[]
+}
+
 export type PaperDetail = {
   slug: string
   updated_at: string
@@ -44,6 +133,8 @@ export type PaperDetail = {
   references_count: number
   figures_count: number
   sections_count: number
+  has_pdf?: boolean
+  lint?: PaperLintReport | null
 }
 
 export type PriorWorksPayload = {
@@ -61,18 +152,25 @@ export type PriorWorksPayload = {
 export type JobStep = {
   key: string
   label: string
-  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped'
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled'
   external: string | null
   detail: string | null
   started_at: string | null
   finished_at: string | null
 }
 
+export type JobEvent = {
+  seq: number
+  type: string
+  timestamp: string
+  data: Record<string, unknown>
+}
+
 export type JobResponse = {
   job_id: string
   slug: string
   target: string
-  status: 'pending' | 'running' | 'succeeded' | 'failed'
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   created_at: string
   started_at: string | null
   finished_at: string | null
@@ -80,6 +178,8 @@ export type JobResponse = {
   result: Record<string, unknown> | null
   progress: string | null
   steps?: JobStep[]
+  events?: JobEvent[]
+  usage?: AgentUsage | null
 }
 
 export type WeChatPackage = {
@@ -119,10 +219,49 @@ export type SearchCandidate = {
   publication_date: string | null
   source: string
   score: number | null
+  upvotes?: number | null
+  num_comments?: number | null
   display_summary?: string
 }
 
-export type RankedCandidate = SearchCandidate & { reason: string }
+export type RankedCandidate = SearchCandidate & {
+  reason: string
+  paper_type?: string
+  jev_relevance?: number | null
+  jev_quality?: number | null
+  jev_must_read?: number | null
+}
+
+export type SavedCandidate = SearchCandidate & {
+  saved_at: string
+  display_summary?: string
+  reason?: string
+  paper_type?: string
+}
+
+export type SourceHealth = {
+  source: string
+  status: 'ok' | 'degraded' | 'unreadable'
+  message: string
+  item_count: number
+  bookmark?: string | null
+}
+
+export type RecommendationState = {
+  bookmarks: Record<string, string>
+  seen_ids: Record<string, string>
+  dismissed_ids: Record<string, string>
+  liked_ids?: Record<string, string>
+  saved_later?: SavedCandidate[]
+}
+
+export type RecommendationPreferences = {
+  content: string
+  research_profile?: string
+  focus_keywords: string[]
+  exclude_keywords: string[]
+  arxiv_categories?: string[]
+}
 
 export type RecommendationSnapshot = {
   date: string
@@ -130,7 +269,13 @@ export type RecommendationSnapshot = {
   corpus_size: number
   candidate_pool_size: number
   candidates: RankedCandidate[]
+  trending_candidates?: RankedCandidate[]
   degraded: boolean
+  jev_used?: boolean
+  jev_evaluated_count?: number
+  source_statuses?: SourceHealth[]
+  filtered_counts?: Record<string, number>
+  preferences_applied?: boolean
 }
 
 export type FetchResult = {
@@ -268,19 +413,87 @@ export function startIngest(
   slug: string,
   only: string[] = ['summary'],
   overwrite = true,
-  expectedUpdatedAt?: string
+  expectedUpdatedAt?: string,
+  mode?: 'workflow' | 'agent'
 ) {
   return request<JobResponse>(
     `/api/papers/${encodeURIComponent(slug)}/ingest`,
     {
       method: 'POST',
-      body: { only, overwrite, expected_updated_at: expectedUpdatedAt }
+      body: {
+        only,
+        overwrite,
+        expected_updated_at: expectedUpdatedAt,
+        ...(mode ? { mode } : {})
+      }
     }
   )
 }
 
+export function getPaperLint(slug: string) {
+  return request<PaperLintReport>(
+    `/api/papers/${encodeURIComponent(slug)}/lint`
+  )
+}
+
+export function getPaperSourceSnippet(
+  slug: string,
+  path: string,
+  startLine = 1,
+  endLine?: number
+) {
+  const search = new URLSearchParams({
+    path,
+    start_line: String(startLine)
+  })
+  if (endLine !== undefined) search.set('end_line', String(endLine))
+  return request<SourceSnippet>(
+    `/api/papers/${encodeURIComponent(slug)}/source?${search.toString()}`
+  )
+}
+
+export function getPaperQAHistory(slug: string) {
+  return request<PaperQAHistory>(`/api/papers/${encodeURIComponent(slug)}/qa`)
+}
+
+export function clearPaperQAHistory(slug: string, sessionId?: string) {
+  const suffix = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+  return request<PaperQAHistory>(`/api/papers/${encodeURIComponent(slug)}/qa${suffix}`, {
+    method: 'DELETE'
+  })
+}
+
+export function askPaper(
+  slug: string,
+  payload: {
+    question: string
+    selected_excerpt?: string | null
+    model?: string
+    session_id?: string
+  }
+) {
+  return request<JobResponse>(`/api/papers/${encodeURIComponent(slug)}/ask`, {
+    method: 'POST',
+    body: payload
+  })
+}
+
 export function getJob(jobId: string) {
   return request<JobResponse>(`/api/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function getJobEvents(jobId: string, afterSeq = 0) {
+  const suffix = afterSeq > 0 ? `?after_seq=${afterSeq}` : ''
+  return request<JobEvent[]>(
+    `/api/jobs/${encodeURIComponent(jobId)}/events${suffix}`
+  )
+}
+
+export function cancelJob(jobId: string) {
+  return request<JobResponse>(
+    `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: 'POST', body: {} }
+  )
 }
 
 export function listJobs(
@@ -331,6 +544,18 @@ export function getRecommendationsToday(date?: string) {
   )
 }
 
+export function getTrendingPapers(params: { limit?: number; live?: boolean } = {}) {
+  const search = new URLSearchParams()
+  if (params.limit) search.set('limit', String(params.limit))
+  if (params.live) search.set('live', 'true')
+  const suffix = search.toString() ? `?${search.toString()}` : ''
+  return request<RankedCandidate[]>(`/api/recommendations/trending${suffix}`)
+}
+
+export function getRecommendationState() {
+  return request<RecommendationState>('/api/recommendations/state')
+}
+
 export function refreshRecommendations(
   params: { max_papers?: number; arxiv_query?: string } = {}
 ) {
@@ -338,6 +563,93 @@ export function refreshRecommendations(
     method: 'POST',
     body: params
   })
+}
+
+export function dismissRecommendation(
+  arxivId: string,
+  meta?: { title?: string; abstract?: string }
+) {
+  return request<RecommendationState>('/api/recommendations/dismiss', {
+    method: 'POST',
+    body: {
+      arxiv_id: arxivId,
+      title: meta?.title ?? '',
+      abstract: meta?.abstract ?? ''
+    }
+  })
+}
+
+export function undismissRecommendation(arxivId: string) {
+  return request<RecommendationState>(
+    `/api/recommendations/dismiss/${encodeURIComponent(arxivId)}`,
+    { method: 'DELETE' }
+  )
+}
+
+export function likeRecommendation(
+  arxivId: string,
+  meta?: { title?: string; abstract?: string }
+) {
+  return request<RecommendationState>('/api/recommendations/like', {
+    method: 'POST',
+    body: {
+      arxiv_id: arxivId,
+      title: meta?.title ?? '',
+      abstract: meta?.abstract ?? ''
+    }
+  })
+}
+
+export function unlikeRecommendation(arxivId: string) {
+  return request<RecommendationState>(
+    `/api/recommendations/like/${encodeURIComponent(arxivId)}`,
+    { method: 'DELETE' }
+  )
+}
+
+export function savePaperForLater(candidate: SearchCandidate | RankedCandidate) {
+  return request<RecommendationState>('/api/recommendations/saved', {
+    method: 'POST',
+    body: {
+      arxiv_id: candidate.arxiv_id,
+      title: candidate.title,
+      authors: candidate.authors,
+      year: candidate.year,
+      abstract: candidate.abstract,
+      url: candidate.url,
+      venue: candidate.venue,
+      source: candidate.source,
+      upvotes: candidate.upvotes ?? null,
+      num_comments: candidate.num_comments ?? null,
+      display_summary: candidate.display_summary ?? '',
+      reason: 'reason' in candidate ? candidate.reason : '',
+      paper_type: 'paper_type' in candidate ? (candidate.paper_type ?? '') : ''
+    }
+  })
+}
+
+export function removeSavedPaper(arxivId: string) {
+  return request<RecommendationState>(
+    `/api/recommendations/saved/${encodeURIComponent(arxivId)}`,
+    { method: 'DELETE' }
+  )
+}
+
+export function getRecommendationPreferences() {
+  return request<RecommendationPreferences>('/api/recommendations/preferences')
+}
+
+export function updateRecommendationPreferences(content: string) {
+  return request<RecommendationPreferences>('/api/recommendations/preferences', {
+    method: 'PUT',
+    body: { content }
+  })
+}
+
+export function lookupArxivPaper(arxivId: string) {
+  return request<SearchCandidate>(
+    `/api/search/arxiv/${encodeURIComponent(arxivId)}`
+  )
 }
 
 export function searchPapers(params: {
@@ -356,14 +668,19 @@ export function searchPapers(params: {
 
 export function fetchPaper(
   arxivId: string,
-  options: { andIngest?: boolean; overwrite?: boolean } = {}
+  options: {
+    andIngest?: boolean
+    overwrite?: boolean
+    mode?: 'workflow' | 'agent'
+  } = {}
 ) {
   return request<JobResponse>('/api/papers/fetch', {
     method: 'POST',
     body: {
       arxiv_id: arxivId,
       and_ingest: options.andIngest ?? false,
-      overwrite: options.overwrite ?? false
+      overwrite: options.overwrite ?? false,
+      ...(options.mode ? { mode: options.mode } : {})
     }
   })
 }
@@ -493,6 +810,200 @@ export function resetWeChatCover(slug: string) {
   )
 }
 
+export type LineagePaperRef = {
+  slug: string
+  title: string
+  year?: number | null
+  role: string
+  relationship_sentence: string
+}
+
+export type UpstreamPriorWork = {
+  key: string
+  title: string
+  authors: string
+  year?: number | null
+  arxiv_id?: string | null
+  role: string
+  relationship_sentence: string
+  in_library: boolean
+  library_slug?: string | null
+  also_cited_by: LineagePaperRef[]
+}
+
+export type SharedPriorWorkBrief = {
+  key: string
+  title: string
+  arxiv_id?: string | null
+  in_library: boolean
+  library_slug?: string | null
+}
+
+export type RelatedLibraryPaper = {
+  slug: string
+  title: string
+  year?: number | null
+  primary_pattern: string
+  shared_count: number
+  shared_prior_works: SharedPriorWorkBrief[]
+}
+
+export type PaperLineage = {
+  slug: string
+  title: string
+  upstream: UpstreamPriorWork[]
+  downstream: LineagePaperRef[]
+  related: RelatedLibraryPaper[]
+}
+
+export type FoundationPaperItem = {
+  key: string
+  title: string
+  authors: string
+  year?: number | null
+  arxiv_id?: string | null
+  in_library: boolean
+  library_slug?: string | null
+  cited_count: number
+  authority_score?: number
+  roles: Record<string, number>
+  citing_papers: LineagePaperRef[]
+}
+
+export type FoundationsResponse = {
+  total_papers: number
+  total_relations: number
+  total_foundations: number
+  foundations: FoundationPaperItem[]
+}
+
+export type ClusterPaperItem = {
+  slug: string
+  title: string
+  year?: number | null
+  primary_pattern: string
+  connection_count: number
+}
+
+export type ClusterFoundationBrief = {
+  key: string
+  title: string
+  arxiv_id?: string | null
+  in_library: boolean
+  library_slug?: string | null
+  cited_count: number
+}
+
+export type ResearchCluster = {
+  cluster_id: number
+  label: string
+  paper_count: number
+  top_foundations: ClusterFoundationBrief[]
+  papers: ClusterPaperItem[]
+}
+
+export type ClustersResponse = {
+  total_papers: number
+  clustered_papers: number
+  unclustered_count: number
+  clusters: ResearchCluster[]
+}
+
+export type EgoGraphNode = {
+  id: string
+  label: string
+  title: string
+  kind: 'center' | 'upstream' | 'downstream' | 'peer'
+  year?: number | null
+  arxiv_id?: string | null
+  slug?: string | null
+  in_library: boolean
+  role: string
+  cited_count: number
+}
+
+export type EgoGraphEdge = {
+  source: string
+  target: string
+  kind: 'cites' | 'co_cited'
+  role: string
+  label: string
+}
+
+export type PaperEgoGraph = {
+  slug: string
+  title: string
+  nodes: EgoGraphNode[]
+  edges: EgoGraphEdge[]
+}
+
+export type ClusterGraphNode = {
+  id: string
+  label: string
+  title: string
+  year?: number | null
+  arxiv_id?: string | null
+  slug?: string | null
+  in_library: boolean
+  primary_pattern: string
+  cited_count: number
+  authority_score: number
+}
+
+export type ClusterGraphEdge = {
+  source: string
+  target: string
+  role: string
+  relationship_sentence: string
+}
+
+export type ClusterGraph = {
+  cluster_id: number
+  label: string
+  paper_count: number
+  nodes: ClusterGraphNode[]
+  edges: ClusterGraphEdge[]
+}
+
+export function getPaperLineage(slug: string, maxRelated = 8) {
+  return request<PaperLineage>(
+    `/api/papers/${encodeURIComponent(slug)}/lineage?max_related=${maxRelated}`
+  )
+}
+
+export function getPaperEgoGraph(slug: string, maxPeers = 4) {
+  return request<PaperEgoGraph>(
+    `/api/papers/${encodeURIComponent(slug)}/ego-graph?max_peers=${maxPeers}`
+  )
+}
+
+export function getClusterGraph(clusterId: number, maxExternalFoundations = 8) {
+  return request<ClusterGraph>(
+    `/api/lineage/clusters/${clusterId}/graph?max_external_foundations=${maxExternalFoundations}`
+  )
+}
+
+export function getLineageFoundations(params?: {
+  limit?: number
+  only_unread?: boolean
+  min_citations?: number
+}) {
+  const search = new URLSearchParams()
+  if (params?.limit !== undefined) search.set('limit', String(params.limit))
+  if (params?.only_unread !== undefined)
+    search.set('only_unread', String(params.only_unread))
+  if (params?.min_citations !== undefined)
+    search.set('min_citations', String(params.min_citations))
+  const suffix = search.toString() ? `?${search.toString()}` : ''
+  return request<FoundationsResponse>(`/api/lineage/foundations${suffix}`)
+}
+
+export function getLineageClusters(minClusterSize = 2) {
+  return request<ClustersResponse>(
+    `/api/lineage/clusters?min_cluster_size=${minClusterSize}`
+  )
+}
+
 /** Human verification is an explicit action, separate from saving content. */
 export function markMetaReviewed(slug: string, expectedUpdatedAt: string) {
   return request<PaperDetail>(`/api/papers/${encodeURIComponent(slug)}/meta`, {
@@ -513,7 +1024,12 @@ export async function pollJob(
       const job = await getJob(jobId)
       failures = 0
       onUpdate?.(job)
-      if (job.status === 'succeeded' || job.status === 'failed') return job
+      if (
+        job.status === 'succeeded' ||
+        job.status === 'failed' ||
+        job.status === 'cancelled'
+      )
+        return job
     } catch (err) {
       failures += 1
       if (failures >= 5) throw err

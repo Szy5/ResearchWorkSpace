@@ -1,5 +1,6 @@
-import { ArrowRight, Check, Loader2, RefreshCw, X } from 'lucide-react'
-import { JobResponse } from '../api/client'
+import { useState } from 'react'
+import { ArrowRight, Check, Loader2, RefreshCw, Square, X } from 'lucide-react'
+import { JobResponse, cancelJob } from '../api/client'
 import { JobState, StagedCandidate } from '../hooks/useBatchGeneration'
 import { jobStatusLabel, jobTargetLabel } from '../utils/jobLabels'
 import Dialog from './Dialog'
@@ -42,7 +43,20 @@ export default function ActivityDrawer({
   onOpenManage,
   onOpenResult
 }: Props) {
+  const [cancellingIds, setCancellingIds] = useState<Set<string>>(new Set())
   if (!open) return null
+  async function handleCancel(jobId: string) {
+    setCancellingIds((prev) => new Set(prev).add(jobId))
+    try {
+      await cancelJob(jobId)
+    } finally {
+      setCancellingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(jobId)
+        return next
+      })
+    }
+  }
   const tracked = new Set(Object.values(jobIds))
   const eligible = staged.filter(
     (item) =>
@@ -60,10 +74,23 @@ export default function ActivityDrawer({
             {new Date(job.created_at).toLocaleString()}
           </p>
           <h3 className="mt-2 text-sm font-medium">{job.slug}</h3>
-          <p className="mt-2 flex items-center gap-1.5 text-xs">
-            {!terminal && <Loader2 className="animate-spin" size={12} />}
-            {jobStatusLabel(job.status)}
-          </p>
+          <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+            <p className="flex items-center gap-1.5">
+              {!terminal && <Loader2 className="animate-spin" size={12} />}
+              {jobStatusLabel(job.status)}
+            </p>
+            {!terminal && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded border border-error-line bg-error-soft px-2 py-0.5 text-[11px] text-error"
+                disabled={cancellingIds.has(job.job_id)}
+                onClick={() => void handleCancel(job.job_id)}
+              >
+                <Square size={10} />
+                {cancellingIds.has(job.job_id) ? '停止中…' : '停止'}
+              </button>
+            )}
+          </div>
           {job.steps?.length ? (
             <div className="mt-3">
               <JobSteps steps={job.steps} compact />
@@ -122,11 +149,11 @@ export default function ActivityDrawer({
             >
               {sending
                 ? '提交中…'
-                : `生成精读${eligible.length ? `（${eligible.length}）` : ''}`}
+                : `生成摘要${eligible.length ? `（${eligible.length}）` : ''}`}
             </button>
           </div>
           <p className="mb-4 text-xs text-body">
-            生成精读笔记、前作分析和创新范式。
+            生成论文摘要、前作分析和创新范式。
           </p>
           {!staged.length && (
             <p className="empty-state px-4 py-6 text-xs text-body">
@@ -185,7 +212,7 @@ export default function ActivityDrawer({
                     }
                   >
                     <Check size={12} />
-                    打开精读 <ArrowRight size={12} />
+                    打开摘要 <ArrowRight size={12} />
                   </button>
                 )}
               </article>

@@ -291,8 +291,8 @@ describe('Research workspace', () => {
     const user = userEvent.setup()
     reader()
     await screen.findByText(/Useful notes with/)
-    await user.click(screen.getByRole('button', { name: '编辑笔记' }))
-    const editor = screen.getByLabelText('精读笔记 Markdown')
+    await user.click(screen.getByRole('button', { name: '编辑摘要' }))
+    const editor = screen.getByLabelText('论文摘要 Markdown')
     await user.clear(editor)
     await user.type(editor, 'My unsaved idea')
     await user.click(screen.getByRole('button', { name: '发现' }))
@@ -313,8 +313,8 @@ describe('Research workspace', () => {
     const user = userEvent.setup()
     reader()
     await screen.findByText(/Useful notes with/)
-    await user.click(screen.getByRole('button', { name: '编辑笔记' }))
-    await user.type(screen.getByLabelText('精读笔记 Markdown'), '\nMy idea')
+    await user.click(screen.getByRole('button', { name: '编辑摘要' }))
+    await user.type(screen.getByLabelText('论文摘要 Markdown'), '\nMy idea')
     await user.click(screen.getByRole('button', { name: '发现' }))
     await user.click(screen.getByRole('button', { name: '保存并离开' }))
     await waitFor(() => expect(window.location.hash).toBe('#/home'))
@@ -325,7 +325,8 @@ describe('Research workspace', () => {
     const user = userEvent.setup()
     reader()
     await screen.findByText(/Useful notes with/)
-    await user.click(screen.getByRole('button', { name: '核验' }))
+    await user.click(screen.getAllByRole('button', { name: '论文信息' })[0])
+    await user.click(screen.getByRole('tab', { name: /核验与元信息/ }))
     await user.click(screen.getByRole('button', { name: '编辑元信息' }))
     const title = screen.getByLabelText('论文标题')
     await user.clear(title)
@@ -335,7 +336,7 @@ describe('Research workspace', () => {
     expect(updates[0].body.title).toBe('Corrected Title')
     expect(updates[0].body).not.toHaveProperty('meta_reviewed')
     await user.click(screen.getAllByRole('button', { name: '确认核验' })[0])
-    await screen.findByText(/元信息与精读笔记已标记为人工核验通过/)
+    await screen.findByText(/元信息与论文摘要已标记为人工核验通过/)
     expect(updates[1].body.meta_reviewed).toBe(true)
     expect(updates[1].body).not.toHaveProperty('prior_works_reviewed')
   })
@@ -343,11 +344,12 @@ describe('Research workspace', () => {
     const user = userEvent.setup()
     reader()
     await screen.findByText(/Useful notes with/)
-    await user.click(screen.getByRole('button', { name: '前作与范式' }))
+    await user.click(screen.getAllByRole('button', { name: '论文信息' })[0])
     await user.click(screen.getByRole('button', { name: '编辑前作' }))
     const title = screen.getByLabelText('前作 1 标题')
     await user.clear(title)
     await user.type(title, 'Corrected Prior')
+    await user.click(screen.getByRole('button', { name: '切换论文' }))
     await user.click(screen.getByRole('button', { name: /Other Paper/ }))
     await user.click(screen.getByRole('button', { name: '继续编辑' }))
     expect(title).toHaveValue('Corrected Prior')
@@ -387,9 +389,9 @@ describe('Research workspace', () => {
       await screen.findByRole('button', { name: /Demo Paper Ada/ })
     )
     await screen.findByText(/Useful notes with/)
-    await user.click(screen.getByRole('button', { name: '编辑笔记' }))
+    await user.click(screen.getByRole('button', { name: '编辑摘要' }))
     await user.type(
-      screen.getByLabelText('精读笔记 Markdown'),
+      screen.getByLabelText('论文摘要 Markdown'),
       '\nDraft in progress'
     )
     window.history.back()
@@ -397,7 +399,7 @@ describe('Research workspace', () => {
     expect(window.location.hash).toBe('#/papers/demo-paper')
     await user.click(screen.getByRole('button', { name: '继续编辑' }))
     expect(
-      (screen.getByLabelText('精读笔记 Markdown') as HTMLTextAreaElement).value
+      (screen.getByLabelText('论文摘要 Markdown') as HTMLTextAreaElement).value
     ).toContain('Draft in progress')
     window.history.back()
     await screen.findByRole('dialog', { name: '还有未保存的修改' })
@@ -501,6 +503,7 @@ describe('Async reader boundaries', () => {
     window.history.replaceState(null, '', '#/papers/demo-paper')
     const user = userEvent.setup()
     render(<App />)
+    await user.click(await screen.findByRole('button', { name: '切换论文' }))
     await user.click(await screen.findByRole('button', { name: /Other Paper/ }))
     const reader = await screen.findByRole('region', { name: '论文阅读区' })
     expect(

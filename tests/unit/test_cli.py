@@ -294,51 +294,25 @@ def test_discover_reviewed_slugs_filters_by_both_review_flags(tmp_path: Path) ->
     assert main.discover_reviewed_slugs(artifacts_dir) == ["fully-reviewed"]
 
 
-def test_graph_plan_all_scans_and_plans_only_reviewed_papers(monkeypatch, tmp_path: Path) -> None:
+def test_lineage_repair_cli_dry_run(monkeypatch, tmp_path: Path) -> None:
     artifacts_dir = tmp_path / "artifacts"
     artifacts_dir.mkdir()
     _write_graph_ready_artifacts(artifacts_dir, "paper-a")
-    _write_graph_ready_artifacts(artifacts_dir, "paper-b")
-    _write_graph_ready_artifacts(artifacts_dir, "paper-c", prior_works_reviewed=False)
 
     class FakeSettings:
         def resolved_artifacts_dir(self) -> Path:
             return artifacts_dir
 
-        def resolved_graph_state_dir(self) -> Path:
-            return tmp_path / "graph_state"
-
-        def resolved_graph_updates_dir(self) -> Path:
-            return tmp_path / "graph_updates"
-
     monkeypatch.setattr(main, "get_settings", lambda: FakeSettings())
     monkeypatch.setattr(main, "configure_logging", lambda verbose: None)
 
-    result = CliRunner().invoke(main.app, ["graph", "plan", "--all"])
+    result = CliRunner().invoke(
+        main.app, ["lineage", "repair", "--dry-run", "--no-online-verify"]
+    )
 
     assert result.exit_code == 0
-    assert "Found 2 reviewed paper(s) to plan." in result.output
-    assert "Planned graph updates for paper-a" in result.output
-    assert "Planned graph updates for paper-b" in result.output
-    assert "paper-c" not in result.output
-
-
-def test_graph_plan_rejects_all_combined_with_explicit_slugs(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(main, "configure_logging", lambda verbose: None)
-
-    result = CliRunner().invoke(main.app, ["graph", "plan", "--all", "some-slug"])
-
-    assert result.exit_code == 1
-    assert "--all" in result.output
-
-
-def test_graph_plan_requires_slugs_or_all(monkeypatch) -> None:
-    monkeypatch.setattr(main, "configure_logging", lambda verbose: None)
-
-    result = CliRunner().invoke(main.app, ["graph", "plan"])
-
-    assert result.exit_code == 1
-    assert "--all" in result.output
+    assert "Prior works repair (DRY RUN) completed" in result.output
+    assert "papers scanned: 1" in result.output
 
 
 def test_assets_command_builds_multiple_slugs(monkeypatch) -> None:

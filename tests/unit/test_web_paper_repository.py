@@ -237,3 +237,62 @@ def test_library_exposes_arxiv_identity_for_candidate_deduplication(tmp_path: Pa
     current = repository.get_paper("demo-paper")
     repository.update_meta("demo-paper", {"arxiv_id": "2501.12345"}, expected_updated_at=current.updated_at)
     assert repository.list_papers()[0].arxiv_id == "2501.12345"
+
+
+def test_qa_history_supports_multiple_sessions_legacy_migration_and_single_session_delete(tmp_path: Path) -> None:
+    from paper_wiki.ingestion.agent.qa_agent import QAExchange
+
+    settings = _settings(tmp_path)
+    artifacts_dir = settings.resolved_artifacts_dir()
+    _write_demo_artifact(artifacts_dir)
+    repository = PaperRepository(settings)
+
+    # Simulate a legacy qa_history.json without sessions or session_id fields.
+    legacy_path = artifacts_dir / "demo-paper" / "qa_history.json"
+    legacy_path.write_text(
+        json.dumps(
+            {
+                "slug": "demo-paper",
+                "exchanges": [
+                    {
+                        "exchange_id": "legacy-1",
+                        "question": "What is the main contribution?",
+                        "answer": "A compact demo.",
+                        "created_at": "2026-07-14T00:00:00+00:00",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    migrated = repository.get_qa_history("demo-paper")
+    assert len(migrated.sessions) == 1
+    assert migrated.sessions[0].session_id == "default"
+    assert migrated.sessions[0].title == "What is the main contribution?"
+
+    # Append a second independent session.
+    repository.append_qa_exchange(
+        "demo-paper",
+        QAExchange(
+            exchange_id="ex-2",
+            session_id="s-ablation",
+            question="Which ablation matters most?",
+            answer="Removing retrieval drops F1 by 6.1%.",
+            created_at="2026-07-15T00:00:00+00:00",
+        ),
+    )
+
+    doc = repository.get_qa_history("demo-paper")
+    assert [s.session_id for s in doc.sessions] == ["s-ablation", "default"]
+    assert len(doc.exchanges) == 2
+
+    # Delete only the second session; default session remains intact.
+    after_single_delete = repository.clear_qa_history("demo-paper", session_id="s-ablation")
+    assert [s.session_id for s in after_single_delete.sessions] == ["default"]
+    assert [ex.exchange_id for ex in after_single_delete.exchanges] == ["legacy-1"]
+
+    # Full clear removes everything.
+    after_full_clear = repository.clear_qa_history("demo-paper")
+    assert after_full_clear.sessions == []
+    assert after_full_clear.exchanges == []

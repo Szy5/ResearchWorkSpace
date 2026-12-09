@@ -21,3 +21,11 @@ def search_papers(
     settings: Settings = Depends(get_settings),
 ) -> list[SearchCandidate]:
     return discovery_search.search(q, start_year, end_year, max_results=max_results, settings=settings)
+
+
+@router.get("/api/search/arxiv/{arxiv_id:path}", response_model=SearchCandidate)
+def lookup_arxiv_paper(
+    arxiv_id: str,
+    settings: Settings = Depends(get_settings),
+) -> SearchCandidate:
+    return discovery_search.lookup_arxiv(arxiv_id, settings=settings)

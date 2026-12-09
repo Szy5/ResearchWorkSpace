@@ -99,14 +99,17 @@ prior_work_system_prompt="""
 
 ## 输出格式：JSON
 
+如果输入提供了「参考文献清单」，请优先直接从清单中挑选关键前作并填写对应的 `ref_key`，程序会自动回填精确标题、作者和年份；切勿把 BibTeX key、`"未知"` 或猜测的编号填入 `arxiv_id`，不确定时将 `arxiv_id` 留空字符串 `""`。
+
 ```json
 {
   "prior_works": [
     {
+      "ref_key": "参考文献清单中对应的 key（若在清单中找到）",
       "title": "准确的论文标题",
       "authors": "第一作者 et al.",
       "year": 2023,
-      "arxiv_id": "如果已知则填写",
+      "arxiv_id": "",
       "role": "六种角色之一",
       "relationship_sentence": "一句具体说明其与核心创新之间直接关系的话"
     }

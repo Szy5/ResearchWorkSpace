@@ -11,6 +11,7 @@ import { normalizeQuotes } from '../utils/textFormat'
 type Props = {
   markdown: string
   slug?: string
+  compact?: boolean
 }
 
 function isExternalUrl(src: string) {
@@ -38,17 +39,21 @@ function artifactImageUrl(slug: string | undefined, src: string | undefined) {
   return `/api/papers/${encodeURIComponent(slug)}/files/${encoded}`
 }
 
-export default function MarkdownView({ markdown, slug }: Props) {
+export default function MarkdownView({ markdown, slug, compact = false }: Props) {
   const [expandedSrc, setExpandedSrc] = useState<string | null>(null)
 
   if (!markdown.trim()) {
-    return <div className="markdown-empty">还没有精读笔记，请先生成精读。</div>
+    return (
+      <div className="markdown-empty">
+        {compact ? '' : '还没有论文摘要，请先生成摘要。'}
+      </div>
+    )
   }
 
   const normalizedMarkdown = normalizeQuotes(normalizeMathDelimiters(markdown))
 
   return (
-    <div className="markdown-body">
+    <div className={`markdown-body ${compact ? 'markdown-compact' : ''}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: false }]]}
