@@ -262,7 +262,7 @@ export default function CandidateCard({
               title={selected ? '移出待生成列表' : '加入待生成摘要队列'}
             >
               {selected ? <Check size={12} /> : <Plus size={12} />}
-              <span>{selected ? '已选' : '摘要'}</span>
+              <span>{selected ? '已选' : '选入队列'}</span>
             </button>
           )}
         </div>

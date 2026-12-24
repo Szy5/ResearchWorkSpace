@@ -72,6 +72,38 @@ def _make_response(
     return SimpleNamespace(choices=[SimpleNamespace(message=msg)], usage=usage)
 
 
+def test_agent_loop_retries_empty_completion_then_succeeds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("paper_wiki.ingestion.agent.loop.time.sleep", lambda _s: None)
+    raw_dir = tmp_path / "raw" / "p_empty"
+    artifact_dir = tmp_path / "artifacts" / "p_empty"
+    (artifact_dir / "assets").mkdir(parents=True)
+    raw_dir.mkdir(parents=True)
+    (raw_dir / "main.tex").write_text("hello\n", encoding="utf-8")
+
+    fake_client = _FakeCompletionClient(
+        [
+            _make_response(content="", completion_tokens=1),
+            _make_response(content="最终回答：论文讲了递归自改进。", completion_tokens=20),
+        ]
+    )
+    settings = Settings(
+        project_root=Path.cwd(),
+        api_key="test",
+        model_name="claude-haiku-4-5-20251001",
+        langsmith_tracing=False,
+        langsmith_api_key=None,
+    )
+    loop = PaperAgentLoop(settings=settings, client=fake_client, max_steps=4, stream=False)
+    result = loop.run(
+        slug="p_empty",
+        system_prompt="SYS",
+        initial_user_prompt="这篇讲什么？",
+        sandbox=PaperSandbox(raw_dir=raw_dir, artifact_dir=artifact_dir),
+    )
+    assert "递归自改进" in result.content
+    assert len(fake_client.requests) == 2
+
+
 def test_agent_loop_parallel_tools_prompt_cache_and_usage(tmp_path: Path) -> None:
     raw_dir = tmp_path / "raw" / "p1"
     artifact_dir = tmp_path / "artifacts" / "p1"

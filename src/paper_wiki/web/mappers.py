@@ -16,6 +16,7 @@ def map_paper_meta(meta: PaperAssetMeta) -> PaperMetaDTO:
         code_url=meta.code_url,
         tags=meta.tags,
         contribution_type=meta.contribution_type,
+        is_read=meta.is_read,
         reviewed=meta.reviewed,
         meta_reviewed=meta.meta_reviewed,
         prior_works_reviewed=meta.prior_works_reviewed,

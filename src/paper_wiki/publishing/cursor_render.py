@@ -90,6 +90,7 @@ def render_markdown_html(
     *,
     theme: str | None = None,
     preferred_name: str | None = None,
+    prompt_path_override: str | None = None,
 ) -> Path:
     """Call Cursor headless to typeset a Markdown file into WeChat-ready HTML.
 
@@ -104,10 +105,17 @@ def render_markdown_html(
     output_dir = markdown_path.parent
 
     resolved_theme = theme or settings.cursor_render_theme
-    prompt_path = resolve_prompt_path(settings.resolved_prompts_dir(), settings.cursor_render_prompt_path)
+    prompt_file = prompt_path_override or settings.cursor_render_prompt_path
+    prompt_path = resolve_prompt_path(settings.resolved_prompts_dir(), prompt_file)
     prompt_vars = load_prompt_module(prompt_path)
+    prompt_template = (
+        prompt_vars.get("radar_html_render_user_prompt")
+        or prompt_vars.get("blog_html_render_user_prompt")
+    )
+    if not prompt_template:
+        raise CursorRenderError(f"排版 Prompt 文件缺少模板变量：{prompt_path}")
     prompt = (
-        prompt_vars["blog_html_render_user_prompt"]
+        prompt_template
         .replace("{THEME}", resolved_theme)
         .replace("{SUMMARY_PATH}", str(markdown_path))
         .replace("{MARKDOWN_PATH}", str(markdown_path))

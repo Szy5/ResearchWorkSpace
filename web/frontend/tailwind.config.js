@@ -13,7 +13,7 @@ export default {
         fog: 'rgb(var(--c-fog) / <alpha-value>)',
         line: 'rgb(var(--c-line) / <alpha-value>)',
         'line-strong': 'rgb(var(--c-line-strong) / <alpha-value>)',
-        // Signature alphaXiv-inspired academic crimson accent.
+        // Workspace accent.
         moss: 'rgb(var(--c-brand) / <alpha-value>)',
         'moss-deep': 'rgb(var(--c-brand-deep) / <alpha-value>)',
         'moss-soft': 'rgb(var(--c-brand-soft) / <alpha-value>)',

@@ -92,27 +92,21 @@ def _build_state(
     return "\n\n".join(parts)
 
 
-def evaluate_paper_with_jev(
-    candidate: SearchCandidate,
+def call_jev_system_one(
+    state: str,
+    questions: dict[str, Any],
     *,
-    research_profile: str,
-    positive_titles: list[str],
-    negative_titles: list[str],
     settings: Settings,
-) -> JevEvalResult:
+) -> dict[str, Any]:
+    """Send a structured System-One evaluation request to TypeSafe AI Jev."""
     api_key = (settings.typesafe_api_key or "").strip()
     if not api_key:
         raise ValueError("TYPESAFE_API_KEY is not configured")
 
     payload = {
         "model": settings.jev_model_name,
-        "state": _build_state(
-            candidate,
-            research_profile=research_profile,
-            positive_titles=positive_titles,
-            negative_titles=negative_titles,
-        ),
-        "questions": _build_questions(),
+        "state": state,
+        "questions": questions,
     }
     resp = requests.post(
         settings.typesafe_base_url,
@@ -125,7 +119,28 @@ def evaluate_paper_with_jev(
     )
     resp.raise_for_status()
     data = resp.json()
-    answers = data.get("answers") or {}
+    answers = data.get("answers")
+    return answers if isinstance(answers, dict) else {}
+
+
+def evaluate_paper_with_jev(
+    candidate: SearchCandidate,
+    *,
+    research_profile: str,
+    positive_titles: list[str],
+    negative_titles: list[str],
+    settings: Settings,
+) -> JevEvalResult:
+    answers = call_jev_system_one(
+        _build_state(
+            candidate,
+            research_profile=research_profile,
+            positive_titles=positive_titles,
+            negative_titles=negative_titles,
+        ),
+        _build_questions(),
+        settings=settings,
+    )
 
     rel_raw = float((answers.get("relevance") or {}).get("score", 0.0))
     rel_conf = float((answers.get("relevance") or {}).get("confidence", 0.0))

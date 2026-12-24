@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 
 from paper_wiki.assets.lint import PaperLintReport
 from paper_wiki.core.enums import ContributionType, PriorWorkRole
@@ -22,6 +22,7 @@ class PaperMetaDTO(BaseModel):
     code_url: str = ""
     tags: list[str] = Field(default_factory=list)
     contribution_type: ContributionType | None = None
+    is_read: bool = False
     reviewed: bool = False
     meta_reviewed: bool = False
     prior_works_reviewed: bool = False
@@ -32,12 +33,16 @@ class PaperMetaDTO(BaseModel):
 
 class PaperListItem(BaseModel):
     arxiv_id: str = ""
+    created_at: str = ""
+    summary_preview: str = ""
+    tags: list[str] = Field(default_factory=list)
     slug: str
     title: str
     authors: list[str] = Field(default_factory=list)
     abstract: str = ""
     year: int | None = None
     venue: str = ""
+    is_read: bool = False
     reviewed: bool = False
     updated_at: str
     has_summary: bool = False
@@ -77,6 +82,12 @@ class SourceSnippetResponse(BaseModel):
     lines: list[SourceLineDTO] = Field(default_factory=list)
 
 
+class PaperQAModels(BaseModel):
+    default: str
+    models: list[str]
+    stale: bool = False
+
+
 class PaperAskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     selected_excerpt: str | None = None
@@ -102,6 +113,7 @@ class PaperMetaPatch(BaseModel):
     code_url: str | None = None
     tags: list[str] | None = None
     contribution_type: ContributionType | None = None
+    is_read: bool = Field(default=False, strict=True)
     meta_reviewed: bool | None = None
     prior_works_reviewed: bool | None = None
 
@@ -150,6 +162,31 @@ class IngestRequest(BaseModel):
 class BatchReviewRequest(BaseModel):
     slugs: list[str] = Field(min_length=1, max_length=500)
     reviewed: bool
+
+
+class BatchReadRequest(BaseModel):
+    slugs: list[str] = Field(min_length=1, max_length=500)
+    is_read: bool = Field(strict=True)
+
+
+class BatchTagsRequest(BaseModel):
+    slugs: list[str] = Field(min_length=1, max_length=500)
+    add: list[str] = Field(default_factory=list, max_length=100)
+    remove: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("add", "remove")
+    @classmethod
+    def clean_tags(cls, values: list[str]) -> list[str]:
+        tags = list(dict.fromkeys(value.strip() for value in values))
+        if any(not tag or len(tag) > 40 or not tag.isprintable() for tag in tags):
+            raise ValueError("分类名应为 1–40 个可打印字符")
+        return tags
+
+    @model_validator(mode="after")
+    def check_changes(self) -> "BatchTagsRequest":
+        if not (self.add or self.remove) or set(self.add).intersection(self.remove):
+            raise ValueError("请指定要添加或移除的分类，且不能同时添加和移除同一分类")
+        return self
 
 
 class RenderBlogHtmlRequest(BaseModel):

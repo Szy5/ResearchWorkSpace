@@ -94,6 +94,16 @@ def fetch_hf_daily_papers(
         pub_date = _parse_date(str(paper.get("publishedAt") or row.get("publishedAt") or ""))
         upvotes = paper.get("upvotes")
         num_comments = row.get("numComments")
+        org_obj = row.get("organization") or paper.get("organization")
+        organization = ""
+        if isinstance(org_obj, dict):
+            organization = str(org_obj.get("fullname") or org_obj.get("name") or "").strip()
+        elif isinstance(org_obj, str):
+            organization = org_obj.strip()
+        github_repo = str(paper.get("githubRepo") or row.get("githubRepo") or "").strip()
+        github_stars_raw = paper.get("githubStars") if paper.get("githubStars") is not None else row.get("githubStars")
+        github_stars = int(github_stars_raw) if isinstance(github_stars_raw, (int, float)) else None
+        project_page = str(paper.get("projectPage") or row.get("projectPage") or "").strip()
 
         candidates.append(
             SearchCandidate(
@@ -108,6 +118,10 @@ def fetch_hf_daily_papers(
                 source="hf_daily",
                 upvotes=int(upvotes) if isinstance(upvotes, (int, float)) else 0,
                 num_comments=int(num_comments) if isinstance(num_comments, (int, float)) else 0,
+                organization=organization,
+                github_repo=github_repo,
+                github_stars=github_stars,
+                project_page=project_page,
             )
         )
 

@@ -1,3 +1,4 @@
+import PageHeading from '../components/PageHeading'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -352,14 +353,7 @@ export default function WeChatStudio({
 
   return (
     <section className="mx-auto max-w-7xl animate-fade-up">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="page-kicker">Publish</p>
-          <h1 className="page-title mt-1">公众号发布</h1>
-          <p className="page-subtitle">
-            从论文摘要一键生成标题、导语、封面和排版，预览确认后写入公众号草稿箱。
-          </p>
-        </div>
+      <PageHeading icon={Send} title="公众号发布" description="从论文摘要或 Markdown 生成文章，预览后发送至公众号草稿箱。">
         <div className="segmented-control" role="group" aria-label="发布来源">
           <button
             aria-pressed={tab === 'papers'}
@@ -378,7 +372,7 @@ export default function WeChatStudio({
             上传 Markdown
           </button>
         </div>
-      </div>
+      </PageHeading>
 
       {config && !config.configured ? (
         <div className="alert-warn mt-4 flex items-start gap-2">
@@ -397,7 +391,7 @@ export default function WeChatStudio({
         </div>
       ) : (
         <div className="mt-6 grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
-          <aside className="side-panel flex max-h-[calc(100vh-220px)] flex-col p-3">
+          <aside className="side-panel flex max-h-64 flex-col lg:max-h-[calc(100vh-245px)] p-3">
             <label className="relative mb-3 block">
               <Search
                 size={14}

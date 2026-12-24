@@ -26,6 +26,7 @@ import {
   Sparkles,
   Square
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import {
   fetchPaper,
@@ -59,6 +60,8 @@ import PaperCopilotPanel, {
 import PaperInfoDrawer, { PaperInfoTab } from '../components/PaperInfoDrawer'
 import PdfViewer from '../components/PdfViewer'
 import PriorWorksView from '../components/PriorWorksView'
+import ReadButton from '../components/ReadButton'
+import ReadingProgress from '../components/ReadingProgress'
 import ReadingOutline from '../components/ReadingOutline'
 import SelectionPopover from '../components/SelectionPopover'
 import SourceSnippetModal from '../components/SourceSnippetModal'
@@ -166,9 +169,8 @@ function PaperReader({
   const [viewMode, setViewMode] = useState<
     'overview' | 'pdf' | 'split' | 'lineage'
   >('overview')
-  const [outlineOpen, setOutlineOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1360 : false
-  )
+  const [outlineOpen, setOutlineOpen] = useState(true)
+  const [outlinePopover, setOutlinePopover] = useState(false)
   const [infoOpen, setInfoOpen] = useState(false)
   const [infoTab, setInfoTab] = useState<PaperInfoTab>('analysis')
   const [assistantOpen, setAssistantOpen] = useState(false)
@@ -201,7 +203,30 @@ function PaperReader({
   const [loadVersion, setLoadVersion] = useState(0)
 
   const isWideOutline = useMediaQuery('(min-width: 1280px)')
+  const narrowReader = useMediaQuery('(max-width: 959px)')
+  const isDockedAssistant = assistantOpen && !narrowReader &&
+    (assistantMode === 'dock-right' || assistantMode === 'dock-left')
   const reader = useRef<HTMLDivElement>(null)
+  const outlineButton = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setOutlinePopover(false)
+  }, [viewMode, isWideOutline, assistantOpen, summaryEditing])
+
+  useEffect(() => {
+    if (!outlinePopover) return
+    const dismiss = (event: PointerEvent) => {
+      if (!outlineButton.current?.contains(event.target as Node)) setOutlinePopover(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOutlinePopover(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [outlinePopover])
   const mounted = useRef(true)
   const actionLock = useRef(false)
   const state = useRef({ detail, drafts })
@@ -438,7 +463,8 @@ function PaperReader({
   useScrollMemory(
     reader,
     `paper-wiki.reading.${slug}.${contentFingerprint(markdown)}`,
-    Boolean(detail) && !loading && !summaryEditing
+    Boolean(detail) && !loading && !summaryEditing && (viewMode === 'overview' || viewMode === 'split'),
+    isDockedAssistant ? `${viewMode}:${assistantMode}` : viewMode
   )
 
   function downloadDraft(recovered = false) {
@@ -457,6 +483,25 @@ function PaperReader({
     link.download = `${slug}-draft.json`
     link.click()
     URL.revokeObjectURL(url)
+  }
+
+  async function toggleRead() {
+    if (!detail || actionLock.current) return
+    actionLock.current = true
+    setBusy(true)
+    try {
+      const next = await updateMeta(slug, detail.updated_at, {
+        is_read: !detail.meta.is_read
+      })
+      if (state.current.detail === detail) accept(next)
+      toast.success(next.meta.is_read ? '已标为已读' : '已标为未读')
+      onChanged()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '阅读状态保存失败')
+    } finally {
+      actionLock.current = false
+      if (mounted.current) setBusy(false)
+    }
   }
 
   async function verify(prior: boolean) {
@@ -707,16 +752,10 @@ function PaperReader({
 
   const lintCount = detail.lint?.findings.length ?? 0
   const infoBadgeCount = lintCount + (!detail.meta.reviewed ? 1 : 0)
-  const isDockedAssistant =
-    assistantOpen &&
-    (assistantMode === 'dock-right' || assistantMode === 'dock-left')
-  const showStickyOutline =
-    viewMode === 'overview' &&
-    !summaryEditing &&
-    outlineOpen &&
-    isWideOutline &&
-    headings.length > 0 &&
-    !(assistantOpen && assistantMode === 'dock-left')
+  const canDockOutline = viewMode === 'overview' && !summaryEditing &&
+    isWideOutline && headings.length > 0 && !isDockedAssistant
+  const showStickyOutline = canDockOutline && outlineOpen
+  const showOutline = canDockOutline ? outlineOpen : outlinePopover
 
   const scrollableArticleHero = (
     <header className="article-hero">
@@ -726,6 +765,12 @@ function PaperReader({
             {detail.meta.venue || 'arXiv'}
             {detail.meta.year ? ` · ${detail.meta.year}` : ''}
           </span>
+          <ReadButton
+            title={detail.meta.title}
+            read={!!detail.meta.is_read}
+            disabled={busy}
+            onClick={() => void toggleRead()}
+          />
           {Boolean(detail.sci_pattern?.primary_pattern) && (
             <button
               type="button"
@@ -840,6 +885,7 @@ function PaperReader({
         tabIndex={0}
         aria-label="摘要正文"
       >
+        {!summaryEditing && <ReadingProgress reader={reader} />}
         <div className="reading-document">
           {scrollableArticleHero}
           {summaryEditing ? (
@@ -883,7 +929,15 @@ function PaperReader({
                 />
               )}
               <footer className="reading-footer">
-                <span>读完之后，留下自己的判断。</span>
+                <button
+                  type="button"
+                  className="action-button text-moss"
+                  disabled={busy}
+                  onClick={() => void toggleRead()}
+                >
+                  <Check size={15} />
+                  {detail.meta.is_read ? '已读，改为未读' : '读完了，标为已读'}
+                </button>
                 <div className="flex flex-wrap items-center gap-4">
                   <button
                     type="button"
@@ -1132,7 +1186,8 @@ function PaperReader({
   const assistantWorkspaceNode = (
     <AssistantWorkspace
       open={assistantOpen}
-      mode={assistantMode}
+      mode={narrowReader ? 'fullscreen' : assistantMode}
+      narrow={narrowReader}
       infoBadgeCount={infoBadgeCount}
       infoOpen={infoOpen}
       onOpenChange={setAssistantOpen}
@@ -1172,25 +1227,25 @@ function PaperReader({
               <ArrowLeft size={14} />
             </button>
           )}
-          {viewMode !== 'pdf' && !summaryEditing && (
-            <div className="relative">
+          {(viewMode === 'overview' || viewMode === 'split') && !summaryEditing && (
+            <div className="relative" ref={outlineButton}>
               <button
                 type="button"
-                className={`topbar-pill-btn ${outlineOpen ? 'is-active' : ''}`}
-                aria-pressed={outlineOpen}
+                className={`topbar-pill-btn ${showOutline ? 'is-active' : ''}`}
+                aria-pressed={showOutline}
                 aria-label="目录"
-                onClick={() => setOutlineOpen((prev) => !prev)}
+                onClick={() => canDockOutline ? setOutlineOpen(!outlineOpen) : setOutlinePopover(!outlinePopover)}
               >
                 <List size={14} />
                 <span className="hidden lg:inline">目录</span>
               </button>
-              {outlineOpen && !showStickyOutline && (
+              {outlinePopover && !canDockOutline && (
                 <div className="outline-dropdown">
                   <ReadingOutline
                     headings={headings}
                     containerRef={reader}
                     mode="popover"
-                    onSelect={() => setOutlineOpen(false)}
+                    onSelect={() => setOutlinePopover(false)}
                   />
                 </div>
               )}
@@ -1241,7 +1296,7 @@ function PaperReader({
               }}
             >
               <Columns2 size={13} />
-              <span className="hidden sm:inline">双栏对照</span>
+              <span className="sr-only sm:not-sr-only">双栏对照</span>
             </button>
             <button
               type="button"
@@ -1529,7 +1584,7 @@ function PaperReader({
                 <Panel
                   id="dock-assistant-left"
                   defaultSize="32%"
-                  minSize="22%"
+                  minSize="300px"
                   maxSize="52%"
                 >
                   {assistantWorkspaceNode}
@@ -1556,7 +1611,7 @@ function PaperReader({
                 <Panel
                   id="dock-assistant-right"
                   defaultSize="32%"
-                  minSize="22%"
+                  minSize="300px"
                   maxSize="52%"
                 >
                   {assistantWorkspaceNode}

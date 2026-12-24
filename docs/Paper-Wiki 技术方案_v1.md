@@ -1,10 +1,29 @@
 # Paper-Wiki 技术方案 v1.6
 
-> 作者：架构设计草稿 | 创建：2026-06-24 | 最后更新：2026-11-30 | 状态：持续维护
+> 作者：架构设计草稿 | 创建：2026-06-24 | 最后更新：2026-12-24 | 状态：持续维护
 
 ---
 
 ## 零、当前实现状态
+
+**2026-12-24 · React 阅读工作台**
+
+- `WorkspaceHeader` 统一桌面导航和移动菜单。发现页保持挂载以保留检索和勾选结果。`DiscoveryBanner` 使用本地 SVG 绘制背景，`LibraryOverview` 根据论文列表计算阅读统计，最近访问的 slug 存在 localStorage。精读、周度雷达、图谱、发布和管理页通过 React.lazy 与 Suspense 按需加载。
+- `QuickFinder` 使用 cmdk 和已有 Dialog 的焦点管理，复用 `libraryResults` 展示最多七条匹配项。可以跳转到完整检索结果，或把未收录的 arXiv ID 交给发现页预览。路由切换沿用未保存草稿保护。
+- `ReadingProgress` 监听正文滚动和尺寸变化，进度仅用于显示。`useScrollMemory` 在阅读布局切换时重新绑定容器，按论文和内容指纹保存 sessionStorage 滚动位置。宽度小于 960px 时伴读全屏显示，保留桌面停靠偏好。
+
+**2026-12-24 · 阅读状态与单篇伴读模型**
+
+- `manifest.paper.is_read` 是独立布尔值，兼容缺字段的历史论文，默认为 `false`。重建 Assets 时继承。列表返回 `is_read`，详情返回 `meta.is_read`。列表接口和路由 Hash 支持 `is_read=true|false`，可与 `reviewed` 组合。
+- 列表和卡片通过 `POST /api/papers/batch-read` 提交 `slugs`（1–500 篇）和布尔值 `is_read`。与批量分类共用路径预检、去重、逐篇加锁和原子替换，重复标记跳过写入。精读页通过 `PATCH /api/papers/{slug}/meta` 仅提交 `is_read` 和 `expected_updated_at`，保留本地编辑草稿。Sonner 展示保存结果。
+- `GET /api/papers/qa/models` 返回 `default`、`models` 和 `stale`。每个应用实例的 `QAModelCatalog` 使用伴读客户端请求网关的 `/models`，成功缓存 300 秒，失败保留上次结果或配置默认值，15 秒后可重试。只查询目录，无推理请求。候选限 Claude、Gemini、GPT 对话型号，qiqi 另与 `web/services/qa_models.py` 的实测集合取交集。增加 qiqi 型号前需验证流式工具调用及回传工具结果后的回答。配置默认值始终保留。
+- `ModelPicker` 用 cmdk 搜索、Floating UI 定位。浏览器按 `paper-wiki.qa-model.{slug}` 记住选择。`POST /api/papers/{slug}/ask` 的可选 `model` 仅作用于该次问答，默认请求无需查询目录。未列出的非默认值在排队前返回 400。手动提问、快捷提问、重试与划词追问共用提交逻辑，按原会话续接，`qa_history.json` 的 `QAExchange.model` 记录每条回答使用的请求型号。
+
+**2026-12-17 · 论文库与 arXiv 出站策略**
+
+- `GET /api/papers` 增加 `created_at`、`tags`、`summary_preview`。导读取已有公众号题名与摘要，缺摘要时读取 `summary.md` 开头的首段，合计不超过 240 字符。列表不调用 LLM、不创建索引。`POST /api/papers/batch-tags` 接收 `slugs`（最多 500 篇）与 `add`、`remove`（分类名 1–40 字符）；预检路径后按篇加锁，从最新 manifest 增量修改 `paper.tags`，原子替换单个文件。重复操作不改时间戳，不提供跨论文事务。资产重建沿用原有标签保留逻辑。
+- `LibraryBrowser` 复用全量列表，浏览器端完成跨字段多词 AND、排序及过滤，默认先匹配精确标题/ID，再按标题、元信息与摘要命中加权，同分按 `created_at` 倒序。论文时间优先从现代 arXiv ID 推算首发年月、同月按编号排，无编号回退 `year`，无时间放末尾。`q / category / year / is_read / reviewed / sort` 写入 Hash，空 `category=` 代表未分类；布局偏好存 localStorage。
+- `redeploy-web.sh` 默认清除继承的代理变量及 proxychains 注入，只启用 `PAPER_WIKI_AUTO_PROXY=1`。`discovery/sources/arxiv_source.py` 每次操作按需探测 IPv6、IPv4 SSH 转发及中继，传输失败后在既有重试预算内切换，保留直连机会。HTTP 状态码按原镜像/退避策略处理；不改进程环境或 TLS 校验。显式代理和 `NO_PROXY` 优先，端口和开关见 [DEPLOY.md](../DEPLOY.md)。
 
 5. **发现页前沿推荐重构：去 Zotero 化 + HF Daily Papers + Jev System-One 精排（2026-12-05，已实现）**：
    - 新增 `discovery/sources/hf_daily_source.py`（免鉴权拉取 Hugging Face Daily Papers 每日精选与社区 Upvotes）与 `discovery/jev_reranker.py`（并发调用 TypeSafe AI `POST https://api.typesafe.ai/v1/systemone`，单次并行评估 `relevance` / `quality` / `paper_type` / `must_read` 四个结构化决策原语）。
@@ -20,10 +39,10 @@
    - `QAExchange` 新增可选 `session_id: str = "default"`，`QAHistoryDoc` 新增 `sessions: list[QASession]`；通过 `sync_qa_sessions()` 在读取旧版 `qa_history.json` 时自动推导并回填默认会话元数据。
    - `POST /api/papers/{slug}/ask` 接受可选 `session_id`，组装 `prior_turns` 时严格按会话隔离上下文；`DELETE /api/papers/{slug}/qa` 支持可选查询参数 `?session_id=...` 单会话删除（不传则清空全部）。
 2. **沉浸式阅读壳层与信息架构解耦（`App.tsx`、`PaperDetail.tsx`、`ReadingOutline.tsx`、`PaperInfoDrawer.tsx`）**：
-   - 单篇阅读态自动折叠左侧 `SideNav` 为 `66px` 图标栏，取消常驻 300px 论文列表栏并改为按需滑出的「切换论文」抽屉；隐藏多余全局顶栏，收敛为 `48px` 单行阅读控制条；论文标题、作者与操作胶囊移入 `.reading-scroll` 内部随正文滚动。
+   - 单篇阅读时顶部导航默认紧凑显示，论文列表通过「切换论文」抽屉按需打开。具体操作集中在阅读工具栏，论文标题、作者与操作按钮在 `.reading-scroll` 内随正文滚动。
    - 拆出独立 `ReadingOutline`（宽屏 Sticky + ScrollSpy 高亮，窄屏下拉浮层）与 `PaperInfoDrawer`（合并「前作与范式」和「核验与元信息」），彻底消除工具栏与侧栏重复 Tab。
 3. **可变形 AI 伴读工作台（`AssistantWorkspace.tsx`、`PaperCopilotPanel.tsx`、`MarkdownView.tsx`）**：
-   - 默认收起为右下角 FAB 组（主按钮 AI 伴读 + 次按钮论文信息，支持 `⌘J` / `Ctrl+J` 快捷键）；展开默认**右侧停靠**（`dock-right`），支持在 `dock-right` / `dock-left`（`react-resizable-panels` 拖拽调宽）/ `floating`（可拖拽移动与调尺寸）/ `fullscreen`（`Esc` 还原）间自由切换并持久化到 `localStorage`。
+   - 桌面端默认收起为右下角 FAB 组（主按钮 AI 伴读 + 次按钮论文信息，支持 `⌘J` / `Ctrl+J` 快捷键）；展开默认**右侧停靠**（`dock-right`），支持在 `dock-right` / `dock-left`（`react-resizable-panels` 拖拽调宽）/ `floating`（可拖拽移动与调尺寸）/ `fullscreen`（`Esc` 还原）间自由切换并持久化到 `localStorage`。
    - 伴读回答接入 `MarkdownView`（`compact` 模式）完整渲染 Markdown、表格与 KaTeX 公式；工具检索轨迹默认折叠为单行胶囊可按需展开；新增多会话历史下拉、新建对话、单会话确认删除、自动滚底与复制/重试/追加笔记操作栏。
 4. **原地划词浮层与 PDF.js 交互阅读器（`SelectionPopover.tsx`、`PdfViewer.tsx`）**：
    - 引入 `pdfjs-dist` 按需异步加载渲染 PDF Canvas 与可选中文本层，提供分页、缩放、适应宽度、下载与新窗口打开工具栏，无 Canvas 环境下自动降级 `<iframe>`；双栏对照接入 `react-resizable-panels` 支持自由拖拉比例。
@@ -1134,6 +1153,16 @@ gantt
   - `GET /api/papers/{slug}/ego-graph`：返回单篇 2-Hop 聚焦子图 `{nodes, edges}`，由前端 `LineageMiniGraph` 渲染可点击 SVG 脉络小图。
   - `GET /api/lineage/foundations`：按依赖次数与 PageRank 核心度排序的高频基石补课榜。
   - `GET /api/lineage/clusters`：自动聚类的研究脉络簇视图。
+
+### 9.8 周度前沿雷达与统计周报（已实现，独立包 `src/paper_wiki/radar/`）
+
+面向博士生与一线研究者的周度前沿追踪模块，详细设计与需求清单见 `docs/Weekly-Radar-周报需求与技术方案.md`：
+
+- **独立隔离与最大化复用**：零新增第三方依赖；落盘边界严格限定于 `KnowledgeBase/artifacts/.radar/`（`radar.db` SQLite + `watchlist.yaml` + `weeks/YYYY-Www/` 不可变快照与图表）；复用 `ArxivThrottle`、`hf_daily_source`（扩展 `organization` / `github_repo` / `github_stars`）、`jev_reranker.call_jev_system_one`、`build_llm_client`、`render_markdown_html` 与 `wechat_publisher.publish_html_file_to_wechat`。
+- **四级实验室/PI 追踪与三段式去重周报**：
+  - 工业界一线 AI Lab 按多源机构/HF 组织/域名匹配；学术界按 NLP / Agent / 知识图谱 ~30 个核心组末位 PI（`authors[-3:]`）追踪，高重名拼音自动结合学科分类与 OpenAlex / `arxiv.org/html/{id}` 二段消歧。
+  - 宏观确定性统计（总量、环比、赛道分布、突现词）+ `networkx` Louvain 话题聚类 + Jev 并发裁判过滤水文 + 精选 Top 论文 arXiv HTML 正文验真 + `matplotlib` 深海军蓝图表 + `lint_weekly_report()` 零幻觉校验 + 一键渲染推送公众号草稿箱。
+- **CLI 命令组**：`paper-wiki radar watchlist|harvest|analyze|run|list|publish`。
 
 ---
 

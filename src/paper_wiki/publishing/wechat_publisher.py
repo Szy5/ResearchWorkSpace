@@ -74,28 +74,52 @@ def _resolve_cover_path(
         raise
 
 
-def publish_artifact_html_to_wechat(
+def publish_html_file_to_wechat(
     settings: Settings,
-    options: WeChatDraftOptions,
     *,
+    html_path: Path,
+    slug: str,
+    title: str | None = None,
+    author: str | None = None,
+    digest: str | None = None,
+    cover_path: Path | None = None,
+    thumb_media_id: str | None = None,
+    save_rendered: bool = False,
     client: WeChatClient | None = None,
 ) -> WeChatDraftResult:
-    artifact = resolve_artifact_html(settings.resolved_artifacts_dir(), options.slug, options.html_path)
+    """Upload local images and create a WeChat draft from any validated local HTML file."""
+    resolved_html = html_path.resolve()
+    if not resolved_html.is_file():
+        raise HTMLValidationError(f"HTML file does not exist: {resolved_html}")
+    content = resolved_html.read_text(encoding="utf-8")
+    if not content.strip():
+        raise HTMLValidationError(f"HTML file is empty: {resolved_html}")
 
     if not settings.wechat_appid or not settings.wechat_secret:
         raise WeChatConfigError("WeChat credentials are missing: WECHAT_APPID and WECHAT_SECRET")
 
-    title = default_wechat_title(options.title or _derive_title(artifact.html_path))
-    thumb_media_id = options.thumb_media_id or settings.wechat_thumb_media_id
-    cover_path: Path | None = None
-    if not thumb_media_id:
-        cover_path = _resolve_cover_path(
-            settings,
-            options,
-            artifact_dir=artifact.artifact_dir,
-            title=title,
+    artifact_dir = resolved_html.parent
+    resolved_title = default_wechat_title(title or _derive_title(resolved_html))
+    resolved_thumb_id = thumb_media_id or settings.wechat_thumb_media_id
+    resolved_cover_path: Path | None = None
+    if not resolved_thumb_id:
+        draft_opts = WeChatDraftOptions(
+            slug=slug,
+            html_path=resolved_html.name,
+            title=resolved_title,
+            author=author,
+            digest=digest,
+            cover_path=cover_path,
+            thumb_media_id=thumb_media_id,
+            save_rendered=save_rendered,
         )
-        if cover_path is None or not cover_path.exists() or not cover_path.is_file():
+        resolved_cover_path = _resolve_cover_path(
+            settings,
+            draft_opts,
+            artifact_dir=artifact_dir,
+            title=resolved_title,
+        )
+        if resolved_cover_path is None or not resolved_cover_path.exists() or not resolved_cover_path.is_file():
             raise WeChatConfigError("cover image or thumb_media_id is required to create a WeChat draft")
 
     wechat_client = client or WeChatClient(
@@ -106,39 +130,60 @@ def publish_artifact_html_to_wechat(
     )
 
     with progress.step("upload_cover", "上传封面", external="微信 API"):
-        if not thumb_media_id:
-            assert cover_path is not None
-            thumb_media_id = wechat_client.upload_permanent_image(cover_path)
+        if not resolved_thumb_id:
+            assert resolved_cover_path is not None
+            resolved_thumb_id = wechat_client.upload_permanent_image(resolved_cover_path)
 
     with progress.step("upload_images", "上传正文图片", external="微信 API"):
         processed = replace_local_images(
-            artifact.content,
-            html_file=artifact.html_path,
+            content,
+            html_file=resolved_html,
             upload_image=wechat_client.upload_article_image,
         )
     if not processed.content.strip():
         raise HTMLValidationError("processed HTML content is empty")
 
     rendered_html_path = None
-    if options.save_rendered:
-        rendered_html_path = _write_rendered_html(artifact.artifact_dir, artifact.html_path, processed.content)
+    if save_rendered:
+        rendered_html_path = _write_rendered_html(artifact_dir, resolved_html, processed.content)
 
-    author = options.author if options.author is not None else settings.wechat_author
+    resolved_author = author if author is not None else settings.wechat_author
     with progress.step("create_draft", "创建草稿", external="微信 API"):
         payload = wechat_client.create_draft(
-            title=title,
+            title=resolved_title,
             content=processed.content,
-            thumb_media_id=thumb_media_id,
-            author=author,
-            digest=fit_wechat_length(options.digest, DIGEST_LIMIT) if options.digest else None,
+            thumb_media_id=resolved_thumb_id,
+            author=resolved_author,
+            digest=fit_wechat_length(digest, DIGEST_LIMIT) if digest else None,
         )
 
     return WeChatDraftResult(
-        slug=options.slug,
-        title=title,
+        slug=slug,
+        title=resolved_title,
         media_id=str(payload["media_id"]),
-        html_path=artifact.html_path,
-        thumb_media_id=thumb_media_id,
+        html_path=resolved_html,
+        thumb_media_id=resolved_thumb_id,
         uploaded_image_count=processed.uploaded_image_count,
         rendered_html_path=rendered_html_path,
+    )
+
+
+def publish_artifact_html_to_wechat(
+    settings: Settings,
+    options: WeChatDraftOptions,
+    *,
+    client: WeChatClient | None = None,
+) -> WeChatDraftResult:
+    artifact = resolve_artifact_html(settings.resolved_artifacts_dir(), options.slug, options.html_path)
+    return publish_html_file_to_wechat(
+        settings,
+        html_path=artifact.html_path,
+        slug=options.slug,
+        title=options.title,
+        author=options.author,
+        digest=options.digest,
+        cover_path=options.cover_path,
+        thumb_media_id=options.thumb_media_id,
+        save_rendered=options.save_rendered,
+        client=client,
     )

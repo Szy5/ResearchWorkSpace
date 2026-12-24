@@ -44,6 +44,7 @@ class PaperAssetMeta(BaseModel):
     code_url: str = ""
     tags: list[str] = Field(default_factory=list)
     contribution_type: ContributionType | None = None
+    is_read: bool = False
     reviewed: bool = False
     meta_reviewed: bool = False
     prior_works_reviewed: bool = False

@@ -69,8 +69,8 @@ class PaperAssetsBuilder:
         figures_dir.mkdir(parents=True, exist_ok=True)
 
         entry, merged = self._load_merged_latex(paper_dir)
-        cleaned = self.parser._strip_comments(merged)
-        title = self.parser._extract_command(cleaned, "title") or slug
+        cleaned = self.parser._expand_simple_macros(self.parser._strip_comments(merged))
+        title = self.parser._extract_title(cleaned) or slug
         authors = self.parser._extract_authors(cleaned)
         affiliations = self.parser._extract_affiliations(cleaned)
         abstract = self.parser._extract_abstract(cleaned)
@@ -126,6 +126,7 @@ class PaperAssetsBuilder:
             venue=previous_paper.venue if previous_paper else "",
             tags=list(previous_paper.tags) if previous_paper else [],
             contribution_type=previous_paper.contribution_type if previous_paper else None,
+            is_read=previous_paper.is_read if previous_paper else False,
             reviewed=previous_paper.reviewed if previous_paper else False,
             meta_reviewed=previous_paper.meta_reviewed if previous_paper else False,
             prior_works_reviewed=previous_paper.prior_works_reviewed if previous_paper else False,
@@ -151,6 +152,7 @@ class PaperAssetsBuilder:
                 references=len(references_doc.references),
             ),
             warnings=self.warnings,
+            last_trace_id=previous.last_trace_id if previous is not None else None,
         )
 
         self._write_text(paper_path, paper_markdown)
@@ -442,6 +444,7 @@ class PaperAssetsBuilder:
             text,
         )
         text = re.sub(r"<span class=\"citation\" data-cites=\"([^\"]+)\"></span>", lambda m: "[" + m.group(1) + "]", text)
+        text = re.sub(r"\[([^\[\]\n]+)\]\{\.smallcaps\}", r"\1", text)
         return text
 
     def _replace_figures_with_markdown(self, text: str, figure_links: dict[str, str]) -> str:
@@ -566,6 +569,10 @@ class PaperAssetsBuilder:
             "textit": r"*\1*",
             "emph": r"*\1*",
             "texttt": r"`\1`",
+            "textsc": r"\1",
+            "textsf": r"\1",
+            "textrm": r"\1",
+            "textnormal": r"\1",
             "underline": r"\1",
         }
         for command, repl in replacements.items():

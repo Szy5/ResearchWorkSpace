@@ -1,6 +1,10 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
+  Sigma,
+  ChartColumn,
+  GitCompareArrows,
+  ScanSearch,
   Check,
   ChevronDown,
   ChevronRight,
@@ -27,8 +31,11 @@ import {
 } from '../api/client'
 import { useJobStream } from '../hooks/useJobStream'
 import { isTerminalJobStatus, ReducedToolCall } from '../utils/jobEventReducer'
+import { readStored, writeStored } from '../utils/storage'
 import MarkdownView from './MarkdownView'
 import ToolCallCard from './ToolCallCard'
+
+const ModelPicker = lazy(() => import('./ModelPicker'))
 
 export type AutoPromptRequest = {
   id: number
@@ -48,18 +55,22 @@ type Props = {
 
 const QUICK_PROMPTS = [
   {
+    icon: Sigma,
     label: '拆解最难的核心方法与公式',
     prompt: '请从直觉到伪代码/公式，逐步拆解这篇论文最核心的方法机制。'
   },
   {
+    icon: ChartColumn,
     label: '对比主实验表与消融结论',
     prompt: '请整理主实验表和消融实验里最关键的结论、核心指标数字及与最强基线的对比。'
   },
   {
+    icon: GitCompareArrows,
     label: '本质差异与前作边界',
     prompt: '核心方法与现有最强基线最本质的差异是什么？它真正解决了什么旧方法解决不了的问题？'
   },
   {
+    icon: ScanSearch,
     label: '挑出隐含假设、局限与复现坑点',
     prompt: '这篇论文有哪些隐含假设、实验局限、未披露细节或复现时最容易踩坑的地方？'
   }
@@ -145,6 +156,12 @@ export default function PaperCopilotPanel({
   onOpenSource,
   onAppendToSummary
 }: Props) {
+  const modelKey = `paper-wiki.qa-model.${slug}`
+  const [preference, setPreference] = useState(() => ({
+    key: modelKey,
+    value: readStored(modelKey, '')
+  }))
+  const model = preference.key === modelKey ? preference.value : readStored(modelKey, '')
   const [allExchanges, setAllExchanges] = useState<QAExchange[]>([])
   const [sessions, setSessions] = useState<QASession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string>('default')
@@ -252,6 +269,7 @@ export default function PaperCopilotPanel({
       setPendingQuestion(null)
       setPendingExcerpt(null)
       if (settled.status === 'failed') {
+        setQuestion((draft) => draft || pendingQuestion || '')
         setError(formatFriendlyError(settled.error, '问答执行失败，请重试'))
         return
       }
@@ -291,7 +309,7 @@ export default function PaperCopilotPanel({
   const submitQuestion = useCallback(
     async (text: string, excerptOverride?: string | null) => {
       const trimmed = text.trim()
-      if (!trimmed || isStreaming) return
+      if (!trimmed || pendingQuestion || isStreaming) return
       const excerptToUse =
         excerptOverride !== undefined ? excerptOverride : selectedExcerpt
       setError('')
@@ -302,6 +320,7 @@ export default function PaperCopilotPanel({
       try {
         const job = await askPaper(slug, {
           question: trimmed,
+          model: model || undefined,
           selected_excerpt: excerptToUse || undefined,
           session_id: activeSessionId
         })
@@ -310,19 +329,20 @@ export default function PaperCopilotPanel({
       } catch (err) {
         setPendingQuestion(null)
         setPendingExcerpt(null)
+        setQuestion((draft) => draft || trimmed)
         setError(err instanceof Error ? err.message : '发起追问失败')
       }
     },
-    [slug, activeSessionId, isStreaming, selectedExcerpt, onClearExcerpt]
+    [slug, model, activeSessionId, pendingQuestion, isStreaming, selectedExcerpt, onClearExcerpt]
   )
 
   useEffect(() => {
     if (!autoPrompt || autoPrompt.id === lastAutoPromptId.current) return
-    if (isStreaming) return
+    if (isStreaming || pendingQuestion) return
     lastAutoPromptId.current = autoPrompt.id
     onConsumeAutoPrompt?.()
     void submitQuestion(autoPrompt.question, autoPrompt.excerpt ?? null)
-  }, [autoPrompt, isStreaming, onConsumeAutoPrompt, submitQuestion])
+  }, [autoPrompt, isStreaming, pendingQuestion, onConsumeAutoPrompt, submitQuestion])
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -526,7 +546,7 @@ export default function PaperCopilotPanel({
               </div>
               <h3>关于这篇论文，尽管提问</h3>
               <p>
-                回答基于论文全文与图表，附源码行号溯源；在摘要正文或 PDF 中划选任意段落也可直接追问。
+                基于原文和图表回答，附出处。也可以选中摘要或 PDF 里的文字追问。
               </p>
               <div className="mt-4 space-y-2">
                 {QUICK_PROMPTS.map((item) => (
@@ -534,12 +554,12 @@ export default function PaperCopilotPanel({
                     key={item.label}
                     type="button"
                     className="copilot-starter-btn"
+                    title={item.prompt}
                     onClick={() => void submitQuestion(item.prompt)}
                   >
-                    <span className="font-medium text-ink">{item.label}</span>
-                    <span className="mt-0.5 block text-[11px] text-muted">
-                      {item.prompt}
-                    </span>
+                    <item.icon size={17} className="shrink-0 text-moss" />
+                    <span className="flex-1 font-medium text-ink">{item.label}</span>
+                    <ChevronRight size={15} className="shrink-0 text-muted" />
                   </button>
                 ))}
               </div>
@@ -572,6 +592,11 @@ export default function PaperCopilotPanel({
                 </div>
 
                 <div className="copilot-assistant-block">
+                  {item.model && (
+                    <p className="mb-1 break-all text-[11px] font-medium text-muted">
+                      {item.model}
+                    </p>
+                  )}
                   <ToolTraceGroup
                     calls={toolCalls}
                     onOpenSource={onOpenSource}
@@ -726,6 +751,16 @@ export default function PaperCopilotPanel({
             )}
           </div>
         )}
+        <Suspense fallback={<span className="px-2 py-1 text-xs text-muted">{model || '默认模型'}</span>}>
+          <ModelPicker
+            value={model}
+            disabled={isStreaming || !!pendingQuestion}
+            onChange={(value) => {
+              writeStored(modelKey, value)
+              setPreference({ key: modelKey, value })
+            }}
+          />
+        </Suspense>
         <div className="copilot-input-shell">
           <textarea
             ref={inputRef}
@@ -747,7 +782,7 @@ export default function PaperCopilotPanel({
             type="submit"
             className="copilot-send-btn"
             aria-label="提问"
-            disabled={isStreaming || !question.trim()}
+            disabled={isStreaming || !!pendingQuestion || !question.trim()}
           >
             <Send size={13} />
           </button>

@@ -1,25 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigationGuard } from '../context/NavigationGuard'
-export type WorkspaceRoute = {
-  view: 'home' | 'papers' | 'lineage' | 'manage' | 'publish'
+import { LibraryFilters, librarySorts } from '../utils/library'
+export type WorkspaceRoute = LibraryFilters & {
+  view: 'home' | 'radar' | 'papers' | 'lineage' | 'manage' | 'publish'
   slug?: string
-  q?: string
   document?: string
-  reviewed?: boolean
 }
 export function parseRoute(hash = window.location.hash): WorkspaceRoute {
   try {
     const [path, search = ''] = hash.replace(/^#\/?/, '').split('?')
     const parts = path.split('/')
     const params = new URLSearchParams(search)
-    const view = ['papers', 'lineage', 'manage', 'publish'].includes(parts[0])
+    const sort = params.get('sort')
+    const view = ['radar', 'papers', 'lineage', 'manage', 'publish'].includes(
+      parts[0]
+    )
       ? (parts[0] as WorkspaceRoute['view'])
       : 'home'
     return {
       view,
       slug: parts[1] ? decodeURIComponent(parts[1]) : undefined,
       q: params.get('q') || undefined,
+      category: params.get('category') ?? undefined,
+      year: params.get('year') || undefined,
+      sort:
+        sort && Object.prototype.hasOwnProperty.call(librarySorts, sort)
+          ? (sort as LibraryFilters['sort'])
+          : undefined,
       document: params.get('document') || undefined,
+      is_read: params.has('is_read')
+        ? params.get('is_read') === 'true'
+        : undefined,
       reviewed: params.has('reviewed')
         ? params.get('reviewed') === 'true'
         : undefined
@@ -31,7 +42,11 @@ export function parseRoute(hash = window.location.hash): WorkspaceRoute {
 export function routeHash(route: WorkspaceRoute) {
   const params = new URLSearchParams()
   if (route.q) params.set('q', route.q)
+  if (route.category !== undefined) params.set('category', route.category)
+  if (route.year) params.set('year', route.year)
+  if (route.sort && route.sort !== 'default') params.set('sort', route.sort)
   if (route.document) params.set('document', route.document)
+  if (route.is_read !== undefined) params.set('is_read', String(route.is_read))
   if (route.reviewed !== undefined)
     params.set('reviewed', String(route.reviewed))
   const search = params.toString()

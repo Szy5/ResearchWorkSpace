@@ -4,8 +4,10 @@ from datetime import date, datetime
 import logging
 import re
 import shutil
+import ssl
 import tarfile
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import quote
@@ -23,6 +25,19 @@ ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 ARXIV_NS = {"arxiv": "http://arxiv.org/schemas/atom"}
 INPUT_PATTERN = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
 VERSION_SUFFIX = re.compile(r"v\d+$")
+
+ARXIV_API_URL = "https://export.arxiv.org/api/query"
+ARXIV_DOWNLOAD_HOSTS = (
+    "https://arxiv.org",
+    "https://export.arxiv.org",
+)
+ARXIV_DEFAULT_HEADERS = {
+    "User-Agent": "PaperLens/1.0 (+https://arxiv.org)",
+    "Connection": "close",
+}
+ARXIV_RETRYABLE_STATUS_CODES = frozenset({403, 429, 500, 502, 503, 504})
+ARXIV_API_MAX_ATTEMPTS = 3
+ARXIV_DOWNLOAD_MAX_ATTEMPTS = 4
 
 
 def search_by_query(
@@ -46,12 +61,12 @@ def search_by_query(
     """
     settings = settings or get_settings()
     logger.info("开始检索：query=%s", query)
-    _throttle(settings).acquire()
     submitted = f"submittedDate:[{start_year}01010000 TO {end_year}12312359]"
     search_query = f"all:{query} AND {submitted}"
     try:
-        response = requests.get(
-            "https://export.arxiv.org/api/query",
+        response = _get_with_retry(
+            (ARXIV_API_URL,),
+            settings=settings,
             params={
                 "search_query": search_query,
                 "start": 0,
@@ -59,10 +74,9 @@ def search_by_query(
                 "sortBy": "relevance",
                 "sortOrder": "descending",
             },
-            timeout=settings.fetch_download_timeout_seconds,
+            max_attempts=ARXIV_API_MAX_ATTEMPTS,
         )
-        response.raise_for_status()
-    except requests.RequestException as exc:
+    except (requests.RequestException, ssl.SSLError) as exc:
         raise ArxivAPIError(f"arXiv search failed: {exc}") from exc
     return _parse_atom_candidates(response.text)[:max_results]
 
@@ -76,15 +90,14 @@ def lookup_by_id(
     settings = settings or get_settings()
     normalized = normalize_arxiv_id(arxiv_id)
     logger.info("按 ID 预览 arXiv 元信息：arxiv_id=%s", normalized)
-    _throttle(settings).acquire()
     try:
-        response = requests.get(
-            "https://export.arxiv.org/api/query",
+        response = _get_with_retry(
+            (ARXIV_API_URL,),
+            settings=settings,
             params={"id_list": normalized, "max_results": 1},
-            timeout=settings.fetch_download_timeout_seconds,
+            max_attempts=ARXIV_API_MAX_ATTEMPTS,
         )
-        response.raise_for_status()
-    except requests.RequestException as exc:
+    except (requests.RequestException, ssl.SSLError) as exc:
         raise ArxivAPIError(f"arXiv lookup failed: {exc}") from exc
     candidates = _parse_atom_candidates(response.text)
     if not candidates:
@@ -105,12 +118,10 @@ def daily_candidates(
     """
     settings = settings or get_settings()
     logger.info("开始拉取每日候选：query=%s", category_query)
-    _throttle(settings).acquire()
     url = f"https://rss.arxiv.org/atom/{quote(category_query, safe='+.')}"
     try:
-        response = requests.get(url, timeout=settings.fetch_download_timeout_seconds)
-        response.raise_for_status()
-    except requests.RequestException as exc:
+        response = _get_with_retry((url,), settings=settings, max_attempts=2)
+    except (requests.RequestException, ssl.SSLError) as exc:
         logger.warning("arXiv每日RSS失败，退化为export API近期排序：%s", exc)
         return _daily_candidates_from_api(category_query, max_results=max_results, settings=settings)
     candidates = _parse_atom_candidates(response.text, daily_only=True)
@@ -136,10 +147,10 @@ def _daily_candidates_from_api(
     """
     categories = [part.strip() for part in category_query.split("+") if part.strip()]
     search_query = " OR ".join(f"cat:{category}" for category in categories) or f"all:{category_query}"
-    _throttle(settings).acquire()
     try:
-        response = requests.get(
-            "https://export.arxiv.org/api/query",
+        response = _get_with_retry(
+            (ARXIV_API_URL,),
+            settings=settings,
             params={
                 "search_query": search_query,
                 "start": 0,
@@ -147,10 +158,9 @@ def _daily_candidates_from_api(
                 "sortBy": "submittedDate",
                 "sortOrder": "descending",
             },
-            timeout=settings.fetch_download_timeout_seconds,
+            max_attempts=ARXIV_API_MAX_ATTEMPTS,
         )
-        response.raise_for_status()
-    except requests.RequestException as api_exc:
+    except (requests.RequestException, ssl.SSLError) as api_exc:
         raise ArxivAPIError(f"arXiv daily RSS and API fallback failed: {api_exc}") from api_exc
     return _parse_atom_candidates(response.text)[:max_results]
 
@@ -260,38 +270,151 @@ def find_main_tex(source_dir: Path) -> Path:
     raise MainTexNotFoundError(f"No main tex file found in source archive: {source_dir}")
 
 
-def _download_source_archive(arxiv_id: str, destination: Path, settings: Settings) -> None:
-    _throttle(settings).acquire()
+def _request_timeout(settings: Settings) -> tuple[float, float]:
+    read_timeout = max(1.0, float(settings.fetch_download_timeout_seconds))
+    connect_timeout = min(15.0, read_timeout)
+    return (connect_timeout, read_timeout)
+
+
+def _is_retryable_exception(exc: Exception) -> bool:
+    if isinstance(exc, requests.HTTPError):
+        status_code = getattr(exc.response, "status_code", None)
+        return status_code in ARXIV_RETRYABLE_STATUS_CODES
+    return isinstance(exc, (requests.RequestException, ssl.SSLError))
+
+
+def _parse_expected_content_length(headers: object) -> int | None:
+    if not hasattr(headers, "get"):
+        return None
+    if headers.get("Content-Encoding") or headers.get("content-encoding"):
+        return None
+    raw_length = headers.get("Content-Length")
+    if raw_length is None:
+        raw_length = headers.get("content-length")
+    if raw_length is None:
+        return None
     try:
-        with requests.get(
-            f"https://arxiv.org/e-print/{arxiv_id}",
-            timeout=settings.fetch_download_timeout_seconds,
-            stream=True,
-        ) as response:
+        length = int(str(raw_length).strip())
+    except ValueError:
+        return None
+    return length if length >= 0 else None
+
+
+def _get_with_retry(
+    urls: tuple[str, ...],
+    *,
+    settings: Settings,
+    params: dict[str, object] | None = None,
+    max_attempts: int = ARXIV_API_MAX_ATTEMPTS,
+) -> requests.Response:
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        url = urls[(attempt - 1) % len(urls)]
+        _throttle(settings).acquire()
+        try:
+            response = requests.get(
+                url,
+                params=params,
+                headers=ARXIV_DEFAULT_HEADERS,
+                timeout=_request_timeout(settings),
+            )
+            status_code = getattr(response, "status_code", 200)
+            if status_code in ARXIV_RETRYABLE_STATUS_CODES:
+                raise requests.HTTPError(f"HTTP {status_code}", response=response)
             response.raise_for_status()
-            with destination.open("wb") as file:
-                for chunk in response.iter_content(chunk_size=1024 * 128):
-                    if chunk:
-                        file.write(chunk)
-    except requests.RequestException as exc:
+            return response
+        except (requests.RequestException, ssl.SSLError) as exc:
+            last_exc = exc
+            if attempt >= max_attempts or not _is_retryable_exception(exc):
+                raise
+            backoff = min(10.0, 1.5 * attempt)
+            logger.warning(
+                "arXiv 请求失败，准备重试 (%d/%d)，%.1fs 后重试：url=%s, error=%s",
+                attempt,
+                max_attempts,
+                backoff,
+                url,
+                exc,
+            )
+            time.sleep(backoff)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _download_with_retry(
+    urls: tuple[str, ...],
+    destination: Path,
+    *,
+    settings: Settings,
+    max_attempts: int = ARXIV_DOWNLOAD_MAX_ATTEMPTS,
+) -> None:
+    part_path = destination.with_name(f"{destination.name}.part")
+    last_exc: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        url = urls[(attempt - 1) % len(urls)]
+        _throttle(settings).acquire()
+        try:
+            with requests.get(
+                url,
+                headers=ARXIV_DEFAULT_HEADERS,
+                timeout=_request_timeout(settings),
+                stream=True,
+            ) as response:
+                status_code = getattr(response, "status_code", 200)
+                if status_code in ARXIV_RETRYABLE_STATUS_CODES:
+                    raise requests.HTTPError(f"HTTP {status_code}", response=response)
+                response.raise_for_status()
+
+                headers = getattr(response, "headers", None) or {}
+                expected_length = _parse_expected_content_length(headers)
+                bytes_written = 0
+                with part_path.open("wb") as file:
+                    for chunk in response.iter_content(chunk_size=1024 * 128):
+                        if chunk:
+                            file.write(chunk)
+                            bytes_written += len(chunk)
+
+                if expected_length is not None and bytes_written != expected_length:
+                    raise requests.exceptions.ConnectionError(
+                        f"Incomplete arXiv download from {url}: got {bytes_written} of {expected_length} bytes"
+                    )
+            part_path.replace(destination)
+            if attempt > 1:
+                logger.info("arXiv 下载在第 %d 次尝试成功：url=%s", attempt, url)
+            return
+        except (requests.RequestException, ssl.SSLError) as exc:
+            part_path.unlink(missing_ok=True)
+            last_exc = exc
+            if attempt >= max_attempts or not _is_retryable_exception(exc):
+                raise
+            backoff = min(10.0, 1.5 * attempt)
+            logger.warning(
+                "arXiv 下载失败，准备重试 (%d/%d)，%.1fs 后重试：url=%s, error=%s",
+                attempt,
+                max_attempts,
+                backoff,
+                url,
+                exc,
+            )
+            time.sleep(backoff)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _download_source_archive(arxiv_id: str, destination: Path, settings: Settings) -> None:
+    urls = tuple(f"{host}/e-print/{arxiv_id}" for host in ARXIV_DOWNLOAD_HOSTS)
+    try:
+        _download_with_retry(urls, destination, settings=settings)
+    except (requests.RequestException, ssl.SSLError) as exc:
         raise ArxivAPIError(f"arXiv source download failed: {exc}") from exc
 
 
 def _download_pdf(arxiv_id: str, destination: Path, settings: Settings) -> bool:
-    _throttle(settings).acquire()
+    urls = tuple(f"{host}/pdf/{arxiv_id}" for host in ARXIV_DOWNLOAD_HOSTS)
     try:
-        with requests.get(
-            f"https://arxiv.org/pdf/{arxiv_id}",
-            timeout=settings.fetch_download_timeout_seconds,
-            stream=True,
-        ) as response:
-            response.raise_for_status()
-            with destination.open("wb") as file:
-                for chunk in response.iter_content(chunk_size=1024 * 128):
-                    if chunk:
-                        file.write(chunk)
+        _download_with_retry(urls, destination, settings=settings)
         return True
-    except requests.RequestException as exc:
+    except (requests.RequestException, ssl.SSLError) as exc:
         logger.warning("PDF下载失败，继续保留源码：arxiv_id=%s, error=%s", arxiv_id, exc)
         return False
 

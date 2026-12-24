@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import gc
 import logging
 from pathlib import Path
+import threading
 import time
 
 from paper_wiki.web.services.job_manager import JobManager
@@ -75,3 +77,41 @@ def test_job_history_survives_manager_recreation(tmp_path: Path) -> None:
     assert [item.job_id for item in history] == [job.job_id]
     assert history[0].result == {"slug": "demo"}
     restored.shutdown()
+
+
+def test_abandoned_subscribe_generator_gc_does_not_deadlock_lock() -> None:
+    manager = JobManager()
+    started = threading.Event()
+    release = threading.Event()
+    try:
+        def slow_task() -> dict[str, str]:
+            started.set()
+            release.wait(timeout=2.0)
+            return {"slug": "demo"}
+
+        job = manager.submit(slug="demo", target="ingest", task=slow_task)
+        assert started.wait(timeout=2.0)
+
+        # Simulate an SSE client disconnecting mid-stream, leaving a suspended
+        # subscribe() generator reachable only through a reference cycle.
+        gen = manager.subscribe(job.job_id)
+        next(gen)
+        cycle: list[object] = [gen]
+        cycle.append(cycle)
+        del gen, cycle
+
+        finished = threading.Event()
+
+        def trigger_gc_under_lock() -> None:
+            with manager._lock:
+                gc.collect()
+            finished.set()
+
+        worker = threading.Thread(target=trigger_gc_under_lock, daemon=True)
+        worker.start()
+        assert finished.wait(timeout=2.0), "GC finalizing abandoned subscribe() deadlocked JobManager._lock"
+        assert manager.get(job.job_id).job_id == job.job_id
+        assert job.job_id not in manager._subscribers
+    finally:
+        release.set()
+        manager.shutdown()

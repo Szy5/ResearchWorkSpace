@@ -131,3 +131,21 @@ def test_p0_p1_web_routes_end_to_end(tmp_path: Path, monkeypatch) -> None:
         assert "2501.99999" not in undismiss_res.json()["dismissed_ids"]
     finally:
         job_manager.shutdown()
+
+
+def test_selected_model_is_per_question(tmp_path: Path, monkeypatch) -> None:
+    from paper_wiki.web.services import qa_models
+
+    monkeypatch.setattr(qa_models, "_discover", lambda _: ["gemini-2.5-flash"])
+    client, _ = _setup_client(tmp_path)
+    with client:
+        for payload in ({"model": "gemini-2.5-flash"}, {}):
+            job = client.post("/api/papers/sample_paper/ask", json={"question": "F1?", **payload}).json()
+            for _ in range(50):
+                status = client.get(f"/api/jobs/{job['job_id']}").json()["status"]
+                if status == "succeeded":
+                    break
+                time.sleep(0.02)
+            assert status == "succeeded"
+        history = client.get("/api/papers/sample_paper/qa").json()["exchanges"]
+        assert [turn["model"] for turn in history] == ["gemini-2.5-flash", "stub-model"]

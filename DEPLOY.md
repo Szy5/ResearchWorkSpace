@@ -301,7 +301,7 @@ cd ~/paper-wiki
 ./deploy/no-root/redeploy-web.sh
 ```
 
-脚本用 `setsid nohup` 后台启动，SSH 断开后服务继续运行；默认清除 `HTTP(S)_PROXY` / `ALL_PROXY` 再启动服务进程，部署好之后不依赖本机代理（安装依赖、构建前端阶段仍沿用当前 shell 的代理）。
+脚本用 `setsid nohup` 后台启动，SSH 断开后服务继续运行；若服务器本机常驻 Mihomo（默认 `127.0.0.1:7896`）处于监听状态，服务会自动通过该本机代理访问外网（否则以直连启动）。安装依赖、构建前端阶段沿用当前 shell 的代理。
 
 加一条 crontab，服务器重启后自动拉起：
 
@@ -339,7 +339,9 @@ systemctl --user restart paper-wiki-web
 
 **一键重启（推荐）**：仓库提供了 `deploy/no-root/redeploy-web.sh`，会杀掉旧的 `paper-wiki web`，重装包、重建前端（这两步沿用当前 shell 的代理），再用 `setsid nohup` 在 `0.0.0.0:8080` 后台拉起服务，最后打印 `http://<本机IP>:8080`：
 
-- 服务进程会清除 `HTTP(S)_PROXY` / `ALL_PROXY` 等代理变量，部署完成后不依赖本机代理。若本机访问 arXiv / LLM API（如 `api.key77qiqi.com`）必须走代理，部署时设 `PAPER_WIKI_KEEP_PROXY=1`；也可在 `.env` 单独设 `LLM_HTTP_PROXY=...` 只给 LLM 走代理。
+- 脚本默认自动探测服务器本机常驻 Mihomo（`127.0.0.1:7896`，可通过 `PAPER_WIKI_MIHOMO_PORT` 修改或设 `0` 关闭）：监听时自动为 Web 进程设置 `HTTP(S)_PROXY=http://127.0.0.1:7896` 与 `NO_PROXY=localhost,127.0.0.1,::1`，不依赖本地电脑的 SSH 端口转发；未监听时清除 shell 代理以直连启动。
+- 如需强制保留当前 shell 的代理配置，部署时设 `PAPER_WIKI_KEEP_PROXY=1`；只给 LLM 走代理仍可在 `.env` 中设 `LLM_HTTP_PROXY=...`。
+- 启动前会自动清除 `LD_PRELOAD` / `PROXYCHAINS_*` 环境变量，避免 proxychains 钩子引起 HTTPS 间歇性 SSL 错误。
 - 日志追加写入 `logs/paper-wiki-web.log`，启动前超过 50MB（`PAPER_WIKI_LOG_MAX_MB`）会轮转为 `.1`；pid 写入 `logs/paper-wiki-web.pid`。`logs/` 已加入 `.gitignore`。
 - SSH 断开后服务继续运行。
 

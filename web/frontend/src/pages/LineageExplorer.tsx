@@ -438,7 +438,7 @@ export default function LineageExplorer({
       )}
 
       {mode === 'graph' ? (
-        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <div className="timeline-layout flex min-h-0 flex-1 flex-col lg:flex-row">
           {/* Left Rail: Research Cluster Picker */}
           <aside
             className="w-full flex-none overflow-y-auto border-b border-line bg-canvas p-3 lg:w-64 lg:border-b-0 lg:border-r"

@@ -19,18 +19,22 @@ from paper_wiki.web.dependencies import (
     get_paper_repository,
     get_pipeline_factory,
     get_qa_agent_factory,
+    get_qa_models,
     get_settings,
 )
 from paper_wiki.web.schemas.discovery import BatchIngestRequest, FetchRequest
 from paper_wiki.web.schemas.job import JobResponse
 from paper_wiki.web.schemas.paper import (
+    BatchReadRequest,
     BatchReviewRequest,
+    BatchTagsRequest,
     IngestRequest,
     PaperAskRequest,
     PaperDetail,
     PaperListItem,
     PaperMetaPatch,
     PaperQAHistoryResponse,
+    PaperQAModels,
     PriorWorksPatch,
     SourceSnippetResponse,
     SummaryPatch,
@@ -38,17 +42,19 @@ from paper_wiki.web.schemas.paper import (
 from paper_wiki.web.services.job_manager import JobManager
 from paper_wiki.web.services.paper_repository import PaperRepository
 from paper_wiki.web.services.progress_messages import ingest_step_specs
+from paper_wiki.web.services.qa_models import QAModelCatalog
 
 router = APIRouter(prefix="/api/papers", tags=["papers"])
 
 
 @router.get("", response_model=list[PaperListItem])
 def list_papers(
+    is_read: Annotated[bool | None, Query()] = None,
     reviewed: Annotated[bool | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
     repository: PaperRepository = Depends(get_paper_repository),
 ) -> list[PaperListItem]:
-    return repository.list_papers(reviewed=reviewed, query=q)
+    return repository.list_papers(is_read=is_read, reviewed=reviewed, query=q)
 
 
 @router.post("/batch-review", response_model=list[PaperDetail])
@@ -57,6 +63,22 @@ def batch_review(
     repository: PaperRepository = Depends(get_paper_repository),
 ) -> list[PaperDetail]:
     return repository.set_reviewed(payload.slugs, reviewed=payload.reviewed)
+
+
+@router.post("/batch-read", response_model=list[PaperListItem])
+def batch_read(
+    payload: BatchReadRequest,
+    repository: PaperRepository = Depends(get_paper_repository),
+) -> list[PaperListItem]:
+    return repository.set_read(payload.slugs, is_read=payload.is_read)
+
+
+@router.post("/batch-tags", response_model=list[PaperListItem])
+def batch_tags(
+    payload: BatchTagsRequest,
+    repository: PaperRepository = Depends(get_paper_repository),
+) -> list[PaperListItem]:
+    return repository.change_tags(payload.slugs, add=payload.add, remove=payload.remove)
 
 
 @router.get("/{slug}", response_model=PaperDetail)
@@ -87,6 +109,11 @@ def get_paper_source_snippet(
     )
 
 
+@router.get("/qa/models", response_model=PaperQAModels)
+def list_qa_models(catalog: QAModelCatalog = Depends(get_qa_models)) -> PaperQAModels:
+    return catalog.get()
+
+
 @router.get("/{slug}/qa", response_model=PaperQAHistoryResponse)
 def get_paper_qa_history(
     slug: str,
@@ -112,6 +139,7 @@ def ask_paper(
     payload: PaperAskRequest,
     repository: PaperRepository = Depends(get_paper_repository),
     job_manager: JobManager = Depends(get_job_manager),
+    catalog: QAModelCatalog = Depends(get_qa_models),
     qa_agent_factory: Callable[[], PaperQAAgent] = Depends(get_qa_agent_factory),
     settings: Settings = Depends(get_settings),
 ) -> JobResponse:
@@ -119,6 +147,9 @@ def ask_paper(
     target_session_id = (payload.session_id or "").strip() or DEFAULT_SESSION_ID
     # Fail fast with 404 if paper doesn't exist.
     history_doc = repository.get_qa_history(clean_slug)
+    model = (payload.model or "").strip() or None
+    if model and model != settings.model_name and model not in catalog.get().models:
+        raise ValueError("所选模型暂不可用，请重新选择伴读模型。")
     session_exchanges = [
         item for item in history_doc.exchanges if (item.session_id or DEFAULT_SESSION_ID) == target_session_id
     ]
@@ -137,7 +168,7 @@ def ask_paper(
             question=payload.question,
             selected_excerpt=payload.selected_excerpt,
             history=prior_turns,
-            model_override=payload.model,
+            model_override=model,
         )
         exchange.session_id = target_session_id
         repository.append_qa_exchange(clean_slug, exchange)

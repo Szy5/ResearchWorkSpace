@@ -123,10 +123,12 @@ def _consume_completion(
     *,
     on_text_delta: Callable[[str], None] | None = None,
     should_cancel: CancelCheck | None = None,
-) -> tuple[str, list[dict[str, Any]], Any]:
-    """Normalize both non-streaming ChatCompletion and SSE chunk streams into (content, tool_calls, usage)."""
+) -> tuple[str, list[dict[str, Any]], Any, str | None]:
+    """Normalize both non-streaming ChatCompletion and SSE chunk streams into (content, tool_calls, usage, finish_reason)."""
     if hasattr(response_or_stream, "choices"):
-        message = response_or_stream.choices[0].message
+        choice = response_or_stream.choices[0]
+        message = choice.message
+        finish_reason = getattr(choice, "finish_reason", None)
         content = getattr(message, "content", None) or ""
         raw_tcs = getattr(message, "tool_calls", None) or []
         tool_calls = [
@@ -142,11 +144,12 @@ def _consume_completion(
         ]
         if content and not tool_calls and on_text_delta is not None:
             on_text_delta(content)
-        return content, tool_calls, getattr(response_or_stream, "usage", None)
+        return content, tool_calls, getattr(response_or_stream, "usage", None), finish_reason
 
     content_parts: list[str] = []
     tc_map: dict[int, dict[str, Any]] = {}
     final_usage: Any = None
+    finish_reason: str | None = None
     for chunk in response_or_stream:
         if should_cancel is not None and should_cancel():
             close_fn = getattr(response_or_stream, "close", None)
@@ -162,6 +165,8 @@ def _consume_completion(
         choices = getattr(chunk, "choices", None) or []
         if not choices:
             continue
+        if getattr(choices[0], "finish_reason", None):
+            finish_reason = choices[0].finish_reason
         delta = getattr(choices[0], "delta", None)
         if delta is None:
             continue
@@ -188,7 +193,7 @@ def _consume_completion(
                     entry["function"]["arguments"] += fn.arguments
 
     ordered_tcs = [tc_map[idx] for idx in sorted(tc_map)]
-    return "".join(content_parts), ordered_tcs, final_usage
+    return "".join(content_parts), ordered_tcs, final_usage, finish_reason
 
 
 def _build_assistant_message(content: str, tool_calls: list[dict[str, Any]]) -> dict[str, Any]:
@@ -256,7 +261,7 @@ class PaperAgentLoop:
         slug: str,
         system_prompt: str,
         initial_user_prompt: str,
-        sandbox: PaperSandbox,
+        sandbox: Any,
         history: list[dict[str, str]] | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
@@ -264,6 +269,8 @@ class PaperAgentLoop:
         on_event: EventCallback | None = None,
         should_cancel: CancelCheck | None = None,
         final_step_instruction: str | None = None,
+        tool_schemas: list[dict[str, Any]] | None = None,
+        max_tokens: int | None = None,
     ) -> AgentRunResult:
         """Run the agent loop inside a LangSmith tracing scope and return result + stats."""
         active_model = (model_override or "").strip() or self.settings.model_name
@@ -285,6 +292,8 @@ class PaperAgentLoop:
                 on_event=on_event,
                 should_cancel=should_cancel,
                 final_step_instruction=final_step_instruction,
+                tool_schemas=tool_schemas,
+                max_tokens=max_tokens,
             )
 
     @traceable(run_type="chain", name="paper_reader_agent")
@@ -294,12 +303,14 @@ class PaperAgentLoop:
         slug: str,
         system_prompt: str,
         initial_user_prompt: str,
-        sandbox: PaperSandbox,
+        sandbox: Any,
         history: list[dict[str, str]] | None = None,
         model_name: str | None = None,
         on_event: EventCallback | None = None,
         should_cancel: CancelCheck | None = None,
         final_step_instruction: str | None = None,
+        tool_schemas: list[dict[str, Any]] | None = None,
+        max_tokens: int | None = None,
     ) -> AgentRunResult:
         active_model = model_name or self.settings.model_name
         cancel_fn = should_cancel or progress.is_cancelled
@@ -327,6 +338,8 @@ class PaperAgentLoop:
 
         usage = AgentUsage()
         tool_history: list[ToolCallRecord] = []
+        stitched_parts: list[str] = []
+        continuations = 0
         last_step_nudge = (
             final_step_instruction
             or "你已达到最大检索步数，请立即基于已读取的材料直接输出最终完整的中文精读 Markdown（不要再调用工具）。"
@@ -335,6 +348,7 @@ class PaperAgentLoop:
         for step in range(1, self.max_steps + 1):
             ensure_not_cancelled()
             is_last_step = step == self.max_steps
+            is_continuing = bool(stitched_parts)
             if is_last_step and messages[-1]["role"] == "tool":
                 messages.append({"role": "user", "content": last_step_nudge})
 
@@ -343,11 +357,13 @@ class PaperAgentLoop:
                 "messages": messages,
                 "temperature": 0.1,
             }
+            if max_tokens is not None and max_tokens > 0:
+                request_kwargs["max_tokens"] = max_tokens
             if self._use_streaming:
                 request_kwargs["stream"] = True
                 request_kwargs["stream_options"] = {"include_usage": True}
-            if not is_last_step:
-                request_kwargs["tools"] = TOOL_SCHEMAS
+            if not is_last_step and not is_continuing:
+                request_kwargs["tools"] = tool_schemas if tool_schemas is not None else TOOL_SCHEMAS
                 request_kwargs["tool_choice"] = "auto"
 
             logger.info("Agent Loop 第 %d/%d 步：slug=%s, model=%s", step, self.max_steps, slug, active_model)
@@ -358,15 +374,35 @@ class PaperAgentLoop:
             content_raw = ""
             tool_calls: list[dict[str, Any]] = []
             step_usage: Any = None
+            finish_reason: str | None = None
             for attempt in range(1, max_attempts + 1):
                 ensure_not_cancelled()
                 try:
                     response = self.client.chat.completions.create(**request_kwargs)
-                    content_raw, tool_calls, step_usage = _consume_completion(
+                    content_raw, tool_calls, step_usage, finish_reason = _consume_completion(
                         response,
                         on_text_delta=lambda delta: emit("agent.message_delta", step=step, delta=delta),
                         should_cancel=cancel_fn,
                     )
+                    # Some OpenAI-compatible proxies occasionally return HTTP 200 with
+                    # empty content and no tool_calls (e.g. completion_tokens=1). Retry.
+                    if not content_raw.strip() and not tool_calls:
+                        if attempt >= max_attempts:
+                            break
+                        wait_s = min(4.0, 1.5 * attempt)
+                        logger.warning(
+                            "Agent Loop 第 %d 步收到空响应（attempt %d/%d），%.1fs 后重试",
+                            step,
+                            attempt,
+                            max_attempts,
+                            wait_s,
+                        )
+                        emit(
+                            "job.progress",
+                            message=f"第 {step} 步模型空响应，正在自动重试（{attempt}/{max_attempts - 1}）…",
+                        )
+                        time.sleep(wait_s)
+                        continue
                     break
                 except (APIConnectionError, APITimeoutError, httpx.TransportError, ssl.SSLError) as exc:
                     if attempt >= max_attempts:
@@ -391,7 +427,33 @@ class PaperAgentLoop:
             messages.append(_build_assistant_message(content_raw, tool_calls))
 
             if not tool_calls or is_last_step:
-                content = content_raw.strip()
+                if (
+                    finish_reason == "length"
+                    and not tool_calls
+                    and not is_last_step
+                    and continuations < 2
+                    and content_raw.strip()
+                ):
+                    stitched_parts.append(content_raw)
+                    continuations += 1
+                    logger.warning(
+                        "Agent Loop 第 %d 步输出达到长度上限（finish_reason=length），自动触发第 %d 次无缝续写",
+                        step,
+                        continuations,
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "你的输出在上一句因长度上限中断。请紧接中断处的最后一个字符无缝续写剩余内容，不要重复任何已输出内容，直到全文完整收尾。",
+                        }
+                    )
+                    continue
+
+                if stitched_parts:
+                    stitched_parts.append(content_raw)
+                    content = "".join(stitched_parts).strip()
+                else:
+                    content = content_raw.strip()
                 if not content:
                     raise ValueError(f"Agent returned empty final content on step {step} for slug={slug}")
                 trace_id = current_trace_id()

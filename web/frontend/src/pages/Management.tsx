@@ -1,5 +1,7 @@
+import PageHeading from '../components/PageHeading'
 import { useEffect, useMemo, useState } from 'react'
 import {
+  Settings,
   CheckCircle2,
   Circle,
   ExternalLink,
@@ -76,12 +78,16 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
     })
   }, [papers, patternFilter, query, statusFilter])
 
+  const chosen = visible.filter((paper) => selected.has(paper.slug))
   async function setBatchReviewed(reviewed: boolean) {
-    if (selected.size === 0) return
+    if (chosen.length === 0) return
     setSaving(true)
     setError(null)
     try {
-      await batchReview(Array.from(selected), reviewed)
+      await batchReview(
+        chosen.map((paper) => paper.slug),
+        reviewed
+      )
       setSelected(new Set())
       await load()
       onChanged()
@@ -102,14 +108,11 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
 
   return (
     <section className="mx-auto max-w-7xl space-y-6 animate-fade-up">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="page-kicker">Manage</p>
-          <h1 className="page-title mt-1">论文与任务管理</h1>
-          <p className="page-subtitle">
-            集中筛选、批量核验论文，并查看所有后台任务。
-          </p>
-        </div>
+      <PageHeading
+        icon={Settings}
+        title="论文与任务管理"
+        description="批量核验论文，查看后台任务进度。"
+      >
         <button
           className="action-button"
           onClick={() => void load()}
@@ -118,7 +121,7 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
           <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
           刷新
         </button>
-      </div>
+      </PageHeading>
 
       {error ? <div className="alert-error">{error}</div> : null}
 
@@ -128,7 +131,7 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
             className="field-input min-w-56 flex-1"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索标题、作者或 slug"
+            placeholder="搜索标题、作者或论文 ID"
           />
           <SelectField
             className="w-auto min-w-[8.5rem]"
@@ -147,27 +150,33 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
             value={patternFilter}
             onChange={setPatternFilter}
             options={[
-              { value: 'all', label: '全部 Pattern' },
+              { value: 'all', label: '全部范式' },
               ...patterns.map((pattern) => ({ value: pattern, label: pattern }))
             ]}
           />
+          {chosen.length > 0 && (
+            <span className="text-xs text-body" aria-live="polite">
+              已选 {chosen.length} 篇
+              {chosen.length > 500 && '，每次最多核验 500 篇'}
+            </span>
+          )}
           <button
             className="button-primary h-10"
-            disabled={saving || selected.size === 0}
+            disabled={saving || !chosen.length || chosen.length > 500}
             onClick={() => void setBatchReviewed(true)}
           >
             标记已核验
           </button>
           <button
             className="action-button h-10"
-            disabled={saving || selected.size === 0}
+            disabled={saving || !chosen.length || chosen.length > 500}
             onClick={() => void setBatchReviewed(false)}
           >
             退回待核验
           </button>
         </div>
         <div className="overflow-x-auto">
-          <table className="data-table">
+          <table className="data-table management-papers">
             <thead>
               <tr>
                 <th>
@@ -184,7 +193,7 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
                 </th>
                 <th>论文</th>
                 <th>年份/会议</th>
-                <th>Pattern</th>
+                <th>创新范式</th>
                 <th>产物</th>
                 <th>状态</th>
                 <th>操作</th>
@@ -211,7 +220,7 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
                     />
                   </td>
                   <td className="max-w-md">
-                    <p className="font-serif text-[15px] font-medium tracking-tight">
+                    <p className="text-[15px] font-semibold leading-snug">
                       {paper.title}
                     </p>
                     <p className="mt-1 truncate text-xs text-body">
@@ -225,9 +234,9 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
                   <td>{paper.primary_pattern || '—'}</td>
                   <td className="text-xs text-body">
                     {[
-                      paper.has_summary && 'Summary',
-                      paper.has_prior_works && 'Prior Works',
-                      paper.has_sci_pattern && 'Pattern'
+                      paper.has_summary && '摘要',
+                      paper.has_prior_works && '前作',
+                      paper.has_sci_pattern && '范式'
                     ]
                       .filter(Boolean)
                       .join(' · ') || '—'}
@@ -275,15 +284,10 @@ export default function Management({ onOpenPaper, onChanged }: Props) {
       <section className="surface-card overflow-hidden">
         <div className="flex items-center gap-2 border-b border-line/80 px-4 py-4">
           <History size={17} className="text-moss" />
-          <div>
-            <p className="panel-title">History</p>
-            <h2 className="font-serif text-xl font-medium tracking-tight">
-              任务历史
-            </h2>
-          </div>
+          <h2 className="text-lg font-semibold">任务历史</h2>
         </div>
         <div className="max-h-96 overflow-auto">
-          <table className="data-table min-w-[760px]">
+          <table className="data-table management-tasks min-w-[760px]">
             <thead className="sticky top-0">
               <tr>
                 <th>时间</th>

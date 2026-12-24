@@ -9,6 +9,7 @@ import '@fontsource/ibm-plex-serif/500.css'
 import '@fontsource/ibm-plex-serif/600.css'
 import App from './App'
 import './styles.css'
+import "./workspace.css"
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

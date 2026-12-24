@@ -1,11 +1,10 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
-  ArrowRight,
   BookOpen,
   Compass,
   GitBranch,
-  Search,
+  Radar,
   Send,
   Settings,
   Sparkles,
@@ -13,22 +12,30 @@ import {
 } from 'lucide-react'
 import { listPapers, PaperListItem } from './api/client'
 import Dashboard from './pages/Dashboard'
-import PaperDetail from './pages/PaperDetail'
 import Home, { arxivIdFromInput } from './pages/Home'
-import LineageExplorer from './pages/LineageExplorer'
-import Management from './pages/Management'
-import WeChatStudio from './pages/WeChatStudio'
-import SideNav from './components/SideNav'
+import WorkspaceHeader from './components/WorkspaceHeader'
+import QuickFinder from './components/QuickFinder'
 import ActivityDrawer from './components/ActivityDrawer'
 import { useBatchGeneration } from './hooks/useBatchGeneration'
 import { useActivityJobs } from './hooks/useActivityJobs'
-import useWorkspaceRoute, { WorkspaceRoute } from './hooks/useWorkspaceRoute'
+import useWorkspaceRoute, {
+  routeHash,
+  WorkspaceRoute
+} from './hooks/useWorkspaceRoute'
+import { LibraryFilters, libraryId } from './utils/library'
 import {
   NavigationGuardProvider,
   useNavigationGuard
 } from './context/NavigationGuard'
+import { Toaster } from 'sonner'
 import useScrollMemory from './hooks/useScrollMemory'
 import { readStored, writeStored } from './utils/storage'
+
+const LineageExplorer = lazy(() => import('./pages/LineageExplorer'))
+const Management = lazy(() => import('./pages/Management'))
+const WeeklyRadar = lazy(() => import('./pages/WeeklyRadar'))
+const WeChatStudio = lazy(() => import('./pages/WeChatStudio'))
+const PaperDetail = lazy(() => import('./pages/PaperDetail'))
 
 export default function App() {
   return (
@@ -46,14 +53,14 @@ function Workspace() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activityOpen, setActivityOpen] = useState(false)
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+  const [headerCompact, setHeaderCompact] = useState(() =>
     readStored('paper-wiki.sidebar-collapsed', false)
   )
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     const saved = readStored<string>('paper-wiki.theme', 'light')
     return saved === 'dark' ? 'dark' : 'light'
   })
-  const [readingSidebarOverride, setReadingSidebarOverride] = useState<
+  const [readingHeaderOverride, setReadingHeaderOverride] = useState<
     boolean | null
   >(null)
 
@@ -65,25 +72,27 @@ function Workspace() {
   const [recentSlug, setRecentSlug] = useState<string | null>(() =>
     readStored('paper-wiki.recent-paper', null)
   )
-  const [quickJump, setQuickJump] = useState('')
+  const [finding, setFinding] = useState(false)
   const [injectedDiscoveryQuery, setInjectedDiscoveryQuery] = useState<{
     query: string
     nonce: number
   } | null>(null)
   const main = useRef<HTMLElement>(null)
+  const gallery = useRef<HTMLDivElement>(null)
   const requestId = useRef(0)
   const batch = useBatchGeneration()
   const jobs = useActivityJobs()
   const libraryContext = useRef<WorkspaceRoute>({ view: 'papers' })
   if (route.view === 'papers') libraryContext.current = route
   useScrollMemory(main, `paper-wiki.page-scroll.${route.view}`)
+  useScrollMemory(gallery, `paper-wiki.gallery.${routeHash(route)}`, !loading)
 
   const isReadingPaper = route.view === 'papers' && Boolean(route.slug)
 
   useEffect(() => {
     if (!isReadingPaper) {
       setLibraryDrawerOpen(false)
-      setReadingSidebarOverride(null)
+      setReadingHeaderOverride(null)
     }
   }, [isReadingPaper])
 
@@ -135,22 +144,15 @@ function Workspace() {
     }
   }, [route.view, route.slug])
 
-  const query = route.q || ''
-  const visiblePapers = useMemo(
-    () =>
-      papers.filter((paper) => {
-        const matches =
-          route.reviewed === undefined || paper.reviewed === route.reviewed
-        return (
-          matches &&
-          (!query ||
-            `${paper.title} ${paper.authors.join(' ')} ${paper.slug} ${paper.arxiv_id || ''}`
-              .toLowerCase()
-              .includes(query.toLowerCase()))
-        )
-      }),
-    [papers, route.reviewed, query]
-  )
+  const libraryProps = {
+    papers,
+    loading,
+    error,
+    filters: route,
+    onSelect: openPaper,
+    onFilter: (patch: LibraryFilters) => navigate({ ...route, ...patch }, true),
+    onRetry: loadPapers
+  }
 
   function go(next: WorkspaceRoute) {
     navigate(next)
@@ -162,29 +164,32 @@ function Workspace() {
     go({ ...libraryContext.current, view: 'papers', slug })
   }
 
-  function handleQuickJump(event: FormEvent) {
-    event.preventDefault()
-    const raw = quickJump.trim()
+  function searchInDiscovery(query: string) {
+    requestNavigation(() => {
+      setInjectedDiscoveryQuery({ query, nonce: Date.now() })
+      go({ view: 'home' })
+    })
+  }
+
+  function handleQuickJump(raw: string) {
+    setFinding(false)
     if (!raw) return
     const id = arxivIdFromInput(raw)
     if (id) {
       const normalized = id.replace(/v\d+$/, '')
       const existing = papers.find(
         (paper) =>
-          (paper.arxiv_id || paper.slug)
+          libraryId(paper)
             .replace(/^arXiv-/i, '')
             .replace(/v\d+$/, '') === normalized
       )
-      setQuickJump('')
       if (existing) {
         openPaper(existing.slug)
         return
       }
-      setInjectedDiscoveryQuery({ query: id, nonce: Date.now() })
-      go({ view: 'home' })
+      searchInDiscovery(id)
       return
     }
-    setQuickJump('')
     go({ view: 'papers', q: raw })
   }
 
@@ -203,11 +208,11 @@ function Workspace() {
       .map(([, id]) => id)
   ])
 
-  const effectiveSidebarCollapsed = isReadingPaper
-    ? readingSidebarOverride !== null
-      ? readingSidebarOverride
+  const effectiveHeaderCompact = isReadingPaper
+    ? readingHeaderOverride !== null
+      ? readingHeaderOverride
       : true
-    : sidebarCollapsed
+    : headerCompact
 
   const navItems = [
     {
@@ -218,12 +223,19 @@ function Workspace() {
       onClick: () => go({ view: 'home' })
     },
     {
+      key: 'radar',
+      label: '周度雷达',
+      icon: <Radar size={18} />,
+      active: route.view === 'radar',
+      onClick: () => go({ view: 'radar' })
+    },
+    {
       key: 'papers',
       label: '论文库',
       icon: <BookOpen size={18} />,
       active: route.view === 'papers',
       onClick: () =>
-        go({ ...libraryContext.current, view: 'papers', reviewed: undefined })
+        go({ ...libraryContext.current, view: 'papers', slug: undefined })
     },
     {
       key: 'lineage',
@@ -254,74 +266,42 @@ function Workspace() {
 
   return (
     <div className="app-shell">
-      <SideNav
+      <Toaster theme={theme} position="bottom-center" />
+      <WorkspaceHeader
+        onSearch={() => setFinding(true)}
         items={navItems}
         onBrandClick={() => go({ view: 'home' })}
         activityCount={activeIds.size + selectable.length}
         activityActive={activeIds.size > 0}
         onOpenActivity={() => setActivityOpen(true)}
-        collapsed={effectiveSidebarCollapsed}
+        collapsed={effectiveHeaderCompact}
         theme={theme}
         onToggleTheme={() =>
           setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
         }
         onToggle={() => {
           if (isReadingPaper) {
-            setReadingSidebarOverride(!effectiveSidebarCollapsed)
+            setReadingHeaderOverride(!effectiveHeaderCompact)
           } else {
-            setSidebarCollapsed((prev) => {
+            setHeaderCompact((prev) => {
               writeStored('paper-wiki.sidebar-collapsed', !prev)
               return !prev
             })
           }
         }}
       />
+      {finding && (
+        <QuickFinder
+          papers={papers}
+          onClose={() => setFinding(false)}
+          onOpen={(slug) => {
+            setFinding(false)
+            openPaper(slug)
+          }}
+          onSearch={handleQuickJump}
+        />
+      )}
       <div className="workspace-body">
-        {!isReadingPaper && (
-          <header className="workspace-topbar">
-            <div className="flex min-w-0 items-center gap-2 text-xs text-body">
-              <span className="hidden sm:inline">论文透镜</span>
-              <span className="hidden text-line-strong sm:inline">/</span>
-              <span className="truncate font-medium text-ink">
-                {
-                  {
-                    home: '探索与发现',
-                    papers: '论文库',
-                    lineage: '脉络图谱',
-                    publish: '写作与发布',
-                    manage: '管理'
-                  }[route.view]
-                }
-              </span>
-            </div>
-            {route.view !== 'home' && (
-              <form onSubmit={handleQuickJump} className="topbar-search">
-                <Search size={13} className="flex-none text-muted" />
-                <input
-                  aria-label="全局直达 arXiv ID 或搜索论文库"
-                  placeholder="输入 arXiv ID 直达，或搜索已收录论文…"
-                  value={quickJump}
-                  onChange={(e) => setQuickJump(e.target.value)}
-                />
-              </form>
-            )}
-            <button
-              className="topbar-task"
-              onClick={() => setActivityOpen(true)}
-            >
-              {activeIds.size ? (
-                <>
-                  <span className="status-dot" />
-                  {activeIds.size} 个任务进行中
-                </>
-              ) : (
-                <>
-                  任务中心 <ArrowRight size={12} />
-                </>
-              )}
-            </button>
-          </header>
-        )}
         <main
           ref={main}
           className={`workspace-main ${route.view === 'papers' || route.view === 'lineage' ? 'is-library' : ''}`}
@@ -352,144 +332,138 @@ function Workspace() {
                 openPaper(slug)
               }}
               onOpenPaper={openPaper}
-              onOpenReviewQueue={() => go({ view: 'papers', reviewed: false })}
-              onOpenLibrary={() => go({ view: 'papers', reviewed: undefined })}
+              onOpenLibrary={(is_read) => go({ view: 'papers', is_read })}
             />
           </div>
 
-          {route.view === 'papers' && (
-            <div
-              className={`library-workspace ${route.slug ? 'has-paper is-reading-focus' : 'is-library-gallery'}`}
-            >
-              {!route.slug ? (
-                <div className="library-gallery-scroll">
-                  <Dashboard
-                    layout="page"
-                    papers={visiblePapers}
-                    selectedSlug={null}
-                    loading={loading}
-                    error={error}
-                    reviewedFilter={route.reviewed}
-                    onSelect={openPaper}
-                    onReviewedFilter={(reviewed) => go({ ...route, reviewed })}
-                    query={query}
-                    onQuery={(q) =>
-                      navigate({ ...route, q: q || undefined }, true)
-                    }
-                    onRetry={() => void loadPapers()}
-                    onSearchInDiscovery={(q) => {
-                      setInjectedDiscoveryQuery({ query: q, nonce: Date.now() })
-                      go({ view: 'home' })
-                    }}
-                  />
-                </div>
-              ) : (
-                <div className="reader-column">
-                  <PaperDetail
-                    refreshKey={readerRefresh}
-                    slug={route.slug}
-                    onChanged={() => void loadPapers()}
-                    onOpenPaper={openPaper}
-                    onOpenPublish={(slug) => go({ view: 'publish', slug })}
-                    onTogglePaperDrawer={() =>
-                      setLibraryDrawerOpen((prev) => !prev)
-                    }
-                    onBackToLibrary={() => go({ ...route, slug: undefined })}
-                    onOpenActivity={() => setActivityOpen(true)}
-                    activeTaskCount={activeIds.size}
-                  />
-                </div>
-              )}
+          <Suspense
+            fallback={
+              <div className="workspace-page text-sm text-body" role="status">
+                正在加载页面…
+              </div>
+            }
+          >
+            {route.view === 'radar' && (
+              <WeeklyRadar
+                onOpenPaper={openPaper}
+                onLibraryChanged={() => void loadPapers()}
+                onJobStarted={() => void jobs.refresh()}
+              />
+            )}
 
-              {route.slug && libraryDrawerOpen && (
-                <div
-                  className="library-drawer-backdrop"
-                  onMouseDown={(e) => {
-                    if (e.target === e.currentTarget) setLibraryDrawerOpen(false)
-                  }}
-                >
+            {route.view === 'papers' && (
+              <div
+                className={`library-workspace ${route.slug ? 'has-paper is-reading-focus' : 'is-library-gallery'}`}
+              >
+                {!route.slug ? (
+                  <div ref={gallery} className="library-gallery-scroll">
+                    <Dashboard
+                      {...libraryProps}
+                      layout="page"
+                      selectedSlug={null}
+                      onPapersSaved={(changed) => {
+                        const bySlug = new Map(changed.map((p) => [p.slug, p]))
+                        setPapers((current) =>
+                          current.map((p) => bySlug.get(p.slug) || p)
+                        )
+                      }}
+                      onSearchInDiscovery={searchInDiscovery}
+                    />
+                  </div>
+                ) : (
+                  <div className="reader-column">
+                    <PaperDetail
+                      refreshKey={readerRefresh}
+                      slug={route.slug}
+                      onChanged={() => void loadPapers()}
+                      onOpenPaper={openPaper}
+                      onOpenPublish={(slug) => go({ view: 'publish', slug })}
+                      onTogglePaperDrawer={() =>
+                        setLibraryDrawerOpen((prev) => !prev)
+                      }
+                      onBackToLibrary={() => go({ ...route, slug: undefined })}
+                      onOpenActivity={() => setActivityOpen(true)}
+                      activeTaskCount={activeIds.size}
+                    />
+                  </div>
+                )}
+
+                {route.slug && libraryDrawerOpen && (
                   <div
-                    className="library-drawer-panel"
-                    role="dialog"
-                    aria-label="切换论文"
+                    className="library-drawer-backdrop"
+                    onMouseDown={(e) => {
+                      if (e.target === e.currentTarget)
+                        setLibraryDrawerOpen(false)
+                    }}
                   >
-                    <div className="library-drawer-top">
-                      <span className="text-xs font-semibold text-ink">
-                        切换论文
-                      </span>
-                      <button
-                        type="button"
-                        className="icon-button h-7 w-7 border-0"
-                        aria-label="关闭论文列表"
-                        onClick={() => setLibraryDrawerOpen(false)}
-                      >
-                        <X size={14} />
-                      </button>
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-hidden">
-                      <Dashboard
-                        layout="drawer"
-                        papers={visiblePapers}
-                        selectedSlug={route.slug}
-                        loading={loading}
-                        error={error}
-                        reviewedFilter={route.reviewed}
-                        onSelect={openPaper}
-                        onReviewedFilter={(reviewed) =>
-                          go({ ...route, reviewed })
-                        }
-                        query={query}
-                        onQuery={(q) =>
-                          navigate({ ...route, q: q || undefined }, true)
-                        }
-                        onRetry={() => void loadPapers()}
-                      />
+                    <div
+                      className="library-drawer-panel"
+                      role="dialog"
+                      aria-label="切换论文"
+                    >
+                      <div className="library-drawer-top">
+                        <span className="text-xs font-semibold text-ink">
+                          切换论文
+                        </span>
+                        <button
+                          type="button"
+                          className="icon-button h-7 w-7 border-0"
+                          aria-label="关闭论文列表"
+                          onClick={() => setLibraryDrawerOpen(false)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      <div className="min-h-0 flex-1 overflow-hidden">
+                        <Dashboard
+                          {...libraryProps}
+                          layout="drawer"
+                          selectedSlug={route.slug}
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
 
-          {route.view === 'lineage' && (
-            <div className="h-full min-h-0 flex-1 overflow-hidden">
-              <LineageExplorer
-                onOpenPaper={openPaper}
-                onSearchInDiscovery={(q) => {
-                  setInjectedDiscoveryQuery({ query: q, nonce: Date.now() })
-                  go({ view: 'home' })
-                }}
-              />
-            </div>
-          )}
+            {route.view === 'lineage' && (
+              <div className="h-full min-h-0 flex-1 overflow-hidden">
+                <LineageExplorer
+                  onOpenPaper={openPaper}
+                  onSearchInDiscovery={searchInDiscovery}
+                />
+              </div>
+            )}
 
-          {route.view === 'publish' && (
-            <div className="workspace-page">
-              {route.slug && (
-                <button
-                  className="action-button mb-5"
-                  onClick={() => openPaper(route.slug!)}
-                >
-                  <ArrowLeft size={14} />
-                  返回来源论文
-                </button>
-              )}
-              <WeChatStudio
-                key={route.slug || route.document || 'studio'}
-                initialSlug={route.slug || null}
-                initialDocumentId={route.document}
-              />
-            </div>
-          )}
+            {route.view === 'publish' && (
+              <div className="workspace-page">
+                {route.slug && (
+                  <button
+                    className="action-button mb-5"
+                    onClick={() => openPaper(route.slug!)}
+                  >
+                    <ArrowLeft size={14} />
+                    返回来源论文
+                  </button>
+                )}
+                <WeChatStudio
+                  key={route.slug || route.document || 'studio'}
+                  initialSlug={route.slug || null}
+                  initialDocumentId={route.document}
+                />
+              </div>
+            )}
 
-          {route.view === 'manage' && (
-            <div className="workspace-page">
-              <Management
-                onChanged={() => void loadPapers()}
-                onOpenPaper={openPaper}
-              />
-            </div>
-          )}
+            {route.view === 'manage' && (
+              <div className="workspace-page">
+                <Management
+                  onChanged={() => void loadPapers()}
+                  onOpenPaper={openPaper}
+                />
+              </div>
+            )}
+          </Suspense>
         </main>
 
         {route.view === 'home' && batch.staged.length > 0 && (

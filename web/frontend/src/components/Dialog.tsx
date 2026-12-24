@@ -26,7 +26,11 @@ export default function Dialog({
         'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]'
       ) ?? [])
     ]
-    ;(focusable()[0] ?? panel.current)?.focus()
+    ;(
+      panel.current?.querySelector<HTMLElement>('[data-autofocus]') ??
+      focusable()[0] ??
+      panel.current
+    )?.focus()
     function handle(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()

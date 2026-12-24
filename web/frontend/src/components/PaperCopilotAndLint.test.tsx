@@ -23,7 +23,11 @@ describe('PaperLintPanel', () => {
               title: '发现 1 处待核对指标数字',
               detail: '99.87% 未在源码原样命中',
               action_target: 'source',
-              source_hint: { path: 'raw/main.tex', line_start: 10, line_end: 30 }
+              source_hint: {
+                path: 'raw/main.tex',
+                line_start: 10,
+                line_end: 30
+              }
             }
           ],
           stats: { errors: 0, warnings: 1, infos: 0, passed: 2 }
@@ -52,6 +56,13 @@ describe('PaperCopilotPanel', () => {
       'fetch',
       vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
         const path = String(url)
+        if (path === '/api/papers/qa/models') {
+          return Response.json({
+            default: 'claude-test',
+            models: ['claude-test', 'gemini-test', 'gpt-test'],
+            stale: false
+          })
+        }
         if (
           path === '/api/papers/demo/qa' &&
           (!init?.method || init.method === 'GET')
@@ -129,7 +140,10 @@ describe('PaperCopilotPanel', () => {
             ]
           })
         }
-        if (path.startsWith('/api/papers/demo/qa') && init?.method === 'DELETE') {
+        if (
+          path.startsWith('/api/papers/demo/qa') &&
+          init?.method === 'DELETE'
+        ) {
           deletedUrls.push(path)
           return Response.json({
             slug: 'demo',
@@ -178,6 +192,54 @@ describe('PaperCopilotPanel', () => {
     )
   })
 
+  test('searches models by keyboard, remembers the selection per paper, and sends it with the session', async () => {
+    const user = userEvent.setup()
+    const view = render(
+      <PaperCopilotPanel slug="demo" onOpenSource={vi.fn()} />
+    )
+    await screen.findByText('test-model')
+    await user.click(
+      await screen.findByRole('button', { name: /选择伴读模型.*claude-test/ })
+    )
+    await user.type(await screen.findByRole('combobox'), 'gemini{Enter}')
+    expect(
+      screen.getByRole('button', { name: /选择伴读模型.*gemini-test/ })
+    ).toBeEnabled()
+    await user.type(screen.getByLabelText('向这篇论文提问'), '补充解释{Enter}')
+    const request = vi
+      .mocked(fetch)
+      .mock.calls.find(([url]) => url === '/api/papers/demo/ask')
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      question: '补充解释',
+      model: 'gemini-test',
+      session_id: 's-main'
+    })
+    await screen.findByRole('alert')
+    view.unmount()
+    const other = render(
+      <PaperCopilotPanel slug="other" onOpenSource={vi.fn()} />
+    )
+    await screen.findByRole('button', { name: /选择伴读模型.*claude-test/ })
+    other.unmount()
+    render(
+      <PaperCopilotPanel
+        slug="demo"
+        onOpenSource={vi.fn()}
+        autoPrompt={{ id: 1, question: '解释', excerpt: 'x' }}
+      />
+    )
+    await waitFor(() => {
+      const calls = vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => url === '/api/papers/demo/ask')
+      expect(JSON.parse(String(calls[1]?.[1]?.body))).toMatchObject({
+        model: 'gemini-test',
+        question: '解释',
+        selected_excerpt: 'x'
+      })
+    })
+  })
+
   test('switches between sessions, creates new session, and deletes a single session with confirmation', async () => {
     const user = userEvent.setup()
 
@@ -186,7 +248,9 @@ describe('PaperCopilotPanel', () => {
     await waitFor(() =>
       expect(screen.getAllByText('主实验提升多少？').length).toBeGreaterThan(0)
     )
-    expect(screen.queryByText('去掉检索模块下降 6.1%。')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('去掉检索模块下降 6.1%。')
+    ).not.toBeInTheDocument()
 
     // Switch to second session
     await user.click(screen.getByRole('button', { name: '切换历史对话' }))

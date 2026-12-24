@@ -4,9 +4,18 @@ import io
 from pathlib import Path
 import tarfile
 
+import pytest
+import requests
+
 from paper_wiki.core.config import Settings
+from paper_wiki.discovery.exceptions import ArxivAPIError
 from paper_wiki.discovery.models import SearchCandidate
 from paper_wiki.discovery.sources import arxiv_source
+
+
+@pytest.fixture(autouse=True)
+def isolate_settings(monkeypatch):
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
 
 
 ATOM = """<?xml version="1.0" encoding="UTF-8"?>
@@ -34,14 +43,21 @@ ATOM = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 class FakeResponse:
-    def __init__(self, text: str = "", content: bytes = b"ok", status_code: int = 200) -> None:
+    def __init__(
+        self,
+        text: str = "",
+        content: bytes = b"ok",
+        status_code: int = 200,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.text = text
         self.content = content
         self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
-            raise RuntimeError("bad status")
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
 
     def __enter__(self) -> "FakeResponse":
         return self
@@ -158,4 +174,130 @@ def test_extract_source_preserves_tarball(tmp_path: Path) -> None:
     arxiv_source._extract_source(archive_path, destination)
 
     assert (destination / "main.tex").read_text(encoding="utf-8") == r"\begin{document}Hi\end{document}"
+
+
+def test_download_source_retries_and_falls_back_to_export_mirror_on_ssl_eof(monkeypatch, tmp_path: Path) -> None:
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_get(url: str, *args, **kwargs):
+        calls.append(url)
+        assert kwargs["headers"]["Connection"] == "close"
+        assert "User-Agent" in kwargs["headers"]
+        if len(calls) == 1:
+            raise requests.exceptions.SSLError("[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+        return FakeResponse(content=b"tar-bytes", headers={"Content-Length": "9"})
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.time, "sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+    destination = tmp_path / "source.tar"
+
+    arxiv_source._download_source_archive("2609.24972", destination, settings)
+
+    assert calls == [
+        "https://arxiv.org/e-print/2609.24972",
+        "https://export.arxiv.org/e-print/2609.24972",
+    ]
+    assert len(sleeps) == 1
+    assert destination.read_bytes() == b"tar-bytes"
+    assert not destination.with_name("source.tar.part").exists()
+
+
+def test_download_source_retries_on_incomplete_content_length(monkeypatch, tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fake_get(url: str, *args, **kwargs):
+        calls.append(url)
+        if len(calls) == 1:
+            return FakeResponse(content=b"half", headers={"Content-Length": "10"})
+        return FakeResponse(content=b"0123456789", headers={"Content-Length": "10"})
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+    destination = tmp_path / "source.tar"
+
+    arxiv_source._download_source_archive("2609.24972", destination, settings)
+
+    assert len(calls) == 2
+    assert destination.read_bytes() == b"0123456789"
+
+
+def test_download_source_does_not_retry_on_404(monkeypatch, tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fake_get(url: str, *args, **kwargs):
+        calls.append(url)
+        return FakeResponse(status_code=404)
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+    destination = tmp_path / "source.tar"
+
+    with pytest.raises(ArxivAPIError, match="arXiv source download failed"):
+        arxiv_source._download_source_archive("2609.24972", destination, settings)
+
+    assert len(calls) == 1
+    assert not destination.exists()
+    assert not destination.with_name("source.tar.part").exists()
+
+
+def test_download_pdf_falls_back_to_export_mirror_and_cleans_part_on_failure(monkeypatch, tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fake_get_succeed_on_mirror(url: str, *args, **kwargs):
+        calls.append(url)
+        if "export.arxiv.org" not in url:
+            raise requests.exceptions.SSLError("EOF occurred in violation of protocol")
+        return FakeResponse(content=b"%PDF-1.7", headers={"Content-Length": "8"})
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get_succeed_on_mirror)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+    pdf_path = tmp_path / "paper.pdf"
+
+    assert arxiv_source._download_pdf("2609.24972", pdf_path, settings) is True
+    assert calls == [
+        "https://arxiv.org/pdf/2609.24972",
+        "https://export.arxiv.org/pdf/2609.24972",
+    ]
+    assert pdf_path.read_bytes() == b"%PDF-1.7"
+
+    # Exhausted failures should return False without leaving a corrupted paper.pdf or .part file.
+    failed_path = tmp_path / "failed.pdf"
+    monkeypatch.setattr(
+        arxiv_source.requests,
+        "get",
+        lambda *args, **kwargs: (_ for _ in ()).throw(requests.exceptions.SSLError("ssl eof")),
+    )
+    assert arxiv_source._download_pdf("2609.24972", failed_path, settings) is False
+    assert not failed_path.exists()
+    assert not failed_path.with_name("failed.pdf.part").exists()
+
+
+def test_lookup_by_id_retries_transient_ssl_error(monkeypatch, tmp_path: Path) -> None:
+    attempts = 0
+
+    def fake_get(url: str, *args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise requests.exceptions.SSLError("unexpected eof")
+        return FakeResponse(text=ATOM)
+
+    monkeypatch.setattr(arxiv_source.ArxivThrottle, "acquire", lambda self: None)
+    monkeypatch.setattr(arxiv_source.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(arxiv_source.requests, "get", fake_get)
+    settings = Settings(project_root=tmp_path, raw_dir=tmp_path / "raw", artifacts_dir=tmp_path / "artifacts")
+
+    candidate = arxiv_source.lookup_by_id("2401.12345", settings=settings)
+
+    assert attempts == 2
+    assert candidate.arxiv_id == "2401.12345"
 

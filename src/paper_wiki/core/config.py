@@ -52,18 +52,12 @@ class Settings(BaseSettings):
     raw_dir: Path | None = None
     artifacts_dir: Path | None = None
     prompts_dir: Path | None = None
-    graph_state_dir: Path | None = None
-    graph_updates_dir: Path | None = None
 
     # 兼容用户当前 .env 的 API_KEY/BASE_URL/MODEL_NAME，也兼容 OpenAI 官方命名。
     llm_provider: str = Field(default="openai", validation_alias=AliasChoices("LLM_PROVIDER", "PROVIDER"))
     model_name: str = Field(default="gpt-4o-mini", validation_alias=AliasChoices("MODEL_NAME", "OPENAI_MODEL"))
     base_url: str | None = Field(default=None, validation_alias=AliasChoices("BASE_URL", "OPENAI_BASE_URL"))
     api_key: str | None = Field(default=None, validation_alias=AliasChoices("API_KEY", "OPENAI_API_KEY"))
-    neo4j_uri: str | None = Field(default=None, validation_alias=AliasChoices("NEO4J_URI"))
-    neo4j_username: str | None = Field(default=None, validation_alias=AliasChoices("NEO4J_USERNAME", "NEO4J_USER"))
-    neo4j_password: str | None = Field(default=None, validation_alias=AliasChoices("NEO4J_PASSWORD"))
-    neo4j_database: str = Field(default="neo4j", validation_alias=AliasChoices("NEO4J_DATABASE"))
     wechat_appid: str | None = Field(default=None, validation_alias=AliasChoices("WECHAT_APPID"))
     wechat_secret: str | None = Field(default=None, validation_alias=AliasChoices("WECHAT_SECRET", "WECHAT_APPSECRET"))
     wechat_author: str | None = Field(default=None, validation_alias=AliasChoices("WECHAT_AUTHOR"))
@@ -190,6 +184,45 @@ class Settings(BaseSettings):
     agent_max_read_chars: int = Field(default=8000, validation_alias=AliasChoices("AGENT_MAX_READ_CHARS"))
     agent_max_grep_matches: int = Field(default=25, validation_alias=AliasChoices("AGENT_MAX_GREP_MATCHES"))
 
+    # arXiv 周度前沿雷达（Weekly Radar）配置。
+    radar_dir: Path | None = Field(default=None, validation_alias=AliasChoices("RADAR_DIR"))
+    radar_categories: str = Field(
+        default="cs.AI+cs.CL+cs.LG",
+        validation_alias=AliasChoices("RADAR_CATEGORIES"),
+    )
+    radar_openalex_enabled: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("RADAR_OPENALEX_ENABLED"),
+    )
+    radar_openalex_mailto: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("RADAR_OPENALEX_MAILTO"),
+    )
+    radar_max_papers_per_lab: int = Field(
+        default=3,
+        validation_alias=AliasChoices("RADAR_MAX_PAPERS_PER_LAB"),
+    )
+    radar_hf_top_n: int = Field(
+        default=10,
+        validation_alias=AliasChoices("RADAR_HF_TOP_N"),
+    )
+    radar_max_jev_candidates: int = Field(
+        default=150,
+        validation_alias=AliasChoices("RADAR_MAX_JEV_CANDIDATES"),
+    )
+    radar_html_verify_limit: int = Field(
+        default=25,
+        validation_alias=AliasChoices("RADAR_HTML_VERIFY_LIMIT"),
+    )
+    radar_report_prompt_path: str = Field(
+        default="radar_weekly_report_v1.py",
+        validation_alias=AliasChoices("RADAR_REPORT_PROMPT_PATH"),
+    )
+    radar_html_render_prompt_path: str = Field(
+        default="radar_html_render_v1.py",
+        validation_alias=AliasChoices("RADAR_HTML_RENDER_PROMPT_PATH"),
+    )
+
     def resolved_knowledge_base_dir(self) -> Path:
         """返回知识库根目录；默认 `KnowledgeBase/`，集中存放 raw / artifacts / graph。"""
         return (self.knowledge_base_dir or self.project_root / "KnowledgeBase").resolve()
@@ -202,17 +235,13 @@ class Settings(BaseSettings):
         """返回 artifacts 目录的绝对路径，Layer1 assets 和语义产物会写入这里。"""
         return (self.artifacts_dir or self.resolved_knowledge_base_dir() / "artifacts").resolve()
 
+    def resolved_radar_dir(self) -> Path:
+        """返回周度前沿雷达存储目录，默认位于 artifacts/.radar/。"""
+        return (self.radar_dir or self.resolved_artifacts_dir() / ".radar").resolve()
+
     def resolved_prompts_dir(self) -> Path:
         """返回 prompts 目录的绝对路径，生成器从这里读取 prompt 模板。"""
         return (self.prompts_dir or self.project_root / "prompts").resolve()
-
-    def resolved_graph_state_dir(self) -> Path:
-        """返回 Layer2 图谱快照目录。"""
-        return (self.graph_state_dir or self.resolved_knowledge_base_dir() / "graph_state").resolve()
-
-    def resolved_graph_updates_dir(self) -> Path:
-        """返回 Layer2 图谱增量事件目录。"""
-        return (self.graph_updates_dir or self.resolved_knowledge_base_dir() / "graph_updates").resolve()
 
 
 @lru_cache

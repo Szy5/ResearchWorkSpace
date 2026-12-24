@@ -11,9 +11,14 @@ import {
 } from 'lucide-react'
 import { readStored, writeStored } from '../utils/storage'
 
-export type AssistantMode = 'dock-right' | 'dock-left' | 'floating' | 'fullscreen'
+export type AssistantMode =
+  | 'dock-right'
+  | 'dock-left'
+  | 'floating'
+  | 'fullscreen'
 
 type Props = {
+  narrow?: boolean
   open: boolean
   mode: AssistantMode
   infoBadgeCount?: number
@@ -46,6 +51,7 @@ function defaultFloatingBox(): FloatingBox {
 
 export default function AssistantWorkspace({
   open,
+  narrow,
   mode,
   infoBadgeCount = 0,
   infoOpen = false,
@@ -54,9 +60,9 @@ export default function AssistantWorkspace({
   onToggleInfo,
   children
 }: Props) {
-  const [prevMode, setPrevMode] = useState<Exclude<AssistantMode, 'fullscreen'>>(
-    mode === 'fullscreen' ? 'dock-right' : mode
-  )
+  const [prevMode, setPrevMode] = useState<
+    Exclude<AssistantMode, 'fullscreen'>
+  >(mode === 'fullscreen' ? 'dock-right' : mode)
   const [box, setBox] = useState<FloatingBox>(() =>
     readStored<FloatingBox>('paper-wiki.assistant-box', defaultFloatingBox())
   )
@@ -78,16 +84,22 @@ export default function AssistantWorkspace({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.defaultPrevented ||
+        document.querySelector('[aria-modal="true"], .model-picker')
+      )
+        return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
         e.preventDefault()
         onOpenChange(!open)
       } else if (e.key === 'Escape' && open && mode === 'fullscreen') {
-        onModeChange(prevMode)
+        if (narrow) onOpenChange(false)
+        else onModeChange(prevMode)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, mode, prevMode, onOpenChange, onModeChange])
+  }, [open, narrow, mode, prevMode, onOpenChange, onModeChange])
 
   useEffect(() => {
     if (mode !== 'floating') return
@@ -100,7 +112,10 @@ export default function AssistantWorkspace({
             ...prev,
             x: Math.max(
               12,
-              Math.min(window.innerWidth - prev.width - 12, dragging.current!.originX + dx)
+              Math.min(
+                window.innerWidth - prev.width - 12,
+                dragging.current!.originX + dx
+              )
             ),
             y: Math.max(
               52,
@@ -113,8 +128,14 @@ export default function AssistantWorkspace({
         const dx = e.clientX - resizing.current.startX
         const dy = e.clientY - resizing.current.startY
         const ob = resizing.current.originBox
-        const nextWidth = Math.max(340, Math.min(window.innerWidth - 32, ob.width - dx))
-        const nextHeight = Math.max(380, Math.min(window.innerHeight - 80, ob.height - dy))
+        const nextWidth = Math.max(
+          340,
+          Math.min(window.innerWidth - 32, ob.width - dx)
+        )
+        const nextHeight = Math.max(
+          380,
+          Math.min(window.innerHeight - 80, ob.height - dy)
+        )
         const nextX = ob.x + (ob.width - nextWidth)
         const nextY = ob.y + (ob.height - nextHeight)
         setBox({
@@ -145,7 +166,10 @@ export default function AssistantWorkspace({
 
   function switchMode(next: AssistantMode) {
     onModeChange(next)
-    writeStored('paper-wiki.assistant-mode', next === 'fullscreen' ? prevMode : next)
+    writeStored(
+      'paper-wiki.assistant-mode',
+      next === 'fullscreen' ? prevMode : next
+    )
   }
 
   const header = (
@@ -167,48 +191,52 @@ export default function AssistantWorkspace({
         <h2 className="truncate text-xs font-semibold text-ink">AI 伴读</h2>
       </div>
       <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          className={`assistant-mode-btn ${mode === 'dock-left' ? 'is-active' : ''}`}
-          aria-label="停靠在左侧"
-          title="停靠在左侧"
-          onClick={() => switchMode('dock-left')}
-        >
-          <PanelLeft size={13} />
-        </button>
-        <button
-          type="button"
-          className={`assistant-mode-btn ${mode === 'dock-right' ? 'is-active' : ''}`}
-          aria-label="停靠在右侧"
-          title="停靠在右侧"
-          onClick={() => switchMode('dock-right')}
-        >
-          <PanelRight size={13} />
-        </button>
-        <button
-          type="button"
-          className={`assistant-mode-btn ${mode === 'floating' ? 'is-active' : ''}`}
-          aria-label="浮动面板"
-          title="浮动面板（可拖拽）"
-          onClick={() => switchMode('floating')}
-        >
-          <PictureInPicture2 size={13} />
-        </button>
-        <button
-          type="button"
-          className={`assistant-mode-btn ${mode === 'fullscreen' ? 'is-active' : ''}`}
-          aria-label={mode === 'fullscreen' ? '还原窗口' : '全屏展开'}
-          title={mode === 'fullscreen' ? '还原窗口 (Esc)' : '全屏展开'}
-          onClick={() =>
-            switchMode(mode === 'fullscreen' ? prevMode : 'fullscreen')
-          }
-        >
-          {mode === 'fullscreen' ? (
-            <Minimize2 size={13} />
-          ) : (
-            <Maximize2 size={13} />
-          )}
-        </button>
+        {!narrow && (
+          <>
+            <button
+              type="button"
+              className={`assistant-mode-btn ${mode === 'dock-left' ? 'is-active' : ''}`}
+              aria-label="停靠在左侧"
+              title="停靠在左侧"
+              onClick={() => switchMode('dock-left')}
+            >
+              <PanelLeft size={13} />
+            </button>
+            <button
+              type="button"
+              className={`assistant-mode-btn ${mode === 'dock-right' ? 'is-active' : ''}`}
+              aria-label="停靠在右侧"
+              title="停靠在右侧"
+              onClick={() => switchMode('dock-right')}
+            >
+              <PanelRight size={13} />
+            </button>
+            <button
+              type="button"
+              className={`assistant-mode-btn ${mode === 'floating' ? 'is-active' : ''}`}
+              aria-label="浮动面板"
+              title="浮动面板（可拖拽）"
+              onClick={() => switchMode('floating')}
+            >
+              <PictureInPicture2 size={13} />
+            </button>
+            <button
+              type="button"
+              className={`assistant-mode-btn ${mode === 'fullscreen' ? 'is-active' : ''}`}
+              aria-label={mode === 'fullscreen' ? '还原窗口' : '全屏展开'}
+              title={mode === 'fullscreen' ? '还原窗口 (Esc)' : '全屏展开'}
+              onClick={() =>
+                switchMode(mode === 'fullscreen' ? prevMode : 'fullscreen')
+              }
+            >
+              {mode === 'fullscreen' ? (
+                <Minimize2 size={13} />
+              ) : (
+                <Maximize2 size={13} />
+              )}
+            </button>
+          </>
+        )}
         <button
           type="button"
           className="assistant-mode-btn"
@@ -254,7 +282,9 @@ export default function AssistantWorkspace({
     const clampedX = Math.max(
       12,
       Math.min(
-        (typeof window !== 'undefined' ? window.innerWidth : 1440) - box.width - 12,
+        (typeof window !== 'undefined' ? window.innerWidth : 1440) -
+          box.width -
+          12,
         box.x
       )
     )

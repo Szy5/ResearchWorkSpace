@@ -3,7 +3,8 @@ import { readStored, writeStored } from '../utils/storage'
 export default function useScrollMemory(
   ref: RefObject<HTMLElement>,
   key: string,
-  ready = true
+  ready = true,
+  layout = ''
 ) {
   useLayoutEffect(() => {
     const element = ref.current
@@ -21,5 +22,5 @@ export default function useScrollMemory(
       element.removeEventListener('scroll', save)
       writeStored(key, position, true)
     }
-  }, [ref, key, ready])
+  }, [ref, key, ready, layout])
 }

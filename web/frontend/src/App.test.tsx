@@ -213,6 +213,32 @@ describe('Research workspace', () => {
     window.history.replaceState(null, '', '#/papers/demo-paper')
     return render(<App />)
   }
+  test('quick finder focuses the query and opens a library hit with Enter', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await screen.findByRole('button', { name: /2 未读/ })
+    await user.keyboard('{Control>}k{/Control}')
+    const search = await screen.findByRole('combobox', { name: /全局直达/ })
+    expect(search).toHaveFocus()
+    await user.type(search, 'Other')
+    await screen.findByRole('option', { name: /Other Paper/ })
+    await user.keyboard('{Enter}')
+    expect(
+      await screen.findByRole('heading', { name: 'Other Paper' })
+    ).toBeVisible()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+  test('library overview links to filtered results and keyboard search can be dismissed', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(await screen.findByRole('button', { name: /2 未读/ }))
+    expect(window.location.hash).toBe('#/papers?is_read=false')
+    const trigger = screen.getByRole('button', { name: '快速查找论文' })
+    await user.click(trigger)
+    await user.keyboard('{Escape}')
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
   test('selection stays in place and does not interrupt with a modal', async () => {
     const user = userEvent.setup()
     render(<App />)

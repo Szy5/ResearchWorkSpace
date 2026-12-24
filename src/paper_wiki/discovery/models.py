@@ -23,6 +23,10 @@ class SearchCandidate(BaseModel):
     score: float | None = None
     upvotes: int | None = None
     num_comments: int | None = None
+    organization: str = ""
+    github_repo: str = ""
+    github_stars: int | None = None
+    project_page: str = ""
 
 
 class FetchResult(BaseModel):

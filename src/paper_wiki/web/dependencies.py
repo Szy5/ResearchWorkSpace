@@ -10,6 +10,7 @@ from paper_wiki.ingestion.pipeline import IngestPipeline
 from paper_wiki.web.services.job_manager import JobManager
 from paper_wiki.web.services.lineage_service import LiveLineageService
 from paper_wiki.web.services.paper_repository import PaperRepository
+from paper_wiki.web.services.qa_models import QAModelCatalog
 
 
 def get_settings(request: Request) -> Settings:
@@ -30,6 +31,10 @@ def get_job_manager(request: Request) -> JobManager:
 
 def get_pipeline_factory(request: Request) -> Callable[[], IngestPipeline]:
     return request.app.state.pipeline_factory
+
+
+def get_qa_models(request: Request) -> QAModelCatalog:
+    return request.app.state.qa_models
 
 
 def get_qa_agent_factory(request: Request) -> Callable[[], PaperQAAgent]:

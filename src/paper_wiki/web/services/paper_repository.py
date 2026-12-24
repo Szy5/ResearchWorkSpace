@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import logging
@@ -53,7 +54,9 @@ class PaperRepository:
         self.settings = settings or get_settings()
         self.assets_reader = AssetsReader(self.settings)
 
-    def list_papers(self, *, reviewed: bool | None = None, query: str | None = None) -> list[PaperListItem]:
+    def list_papers(
+        self, *, reviewed: bool | None = None, is_read: bool | None = None, query: str | None = None
+    ) -> list[PaperListItem]:
         artifacts_dir = self.settings.resolved_artifacts_dir()
         if not artifacts_dir.exists():
             return []
@@ -64,6 +67,8 @@ class PaperRepository:
                 manifest = self._read_manifest_path(manifest_path)
             except Exception as exc:
                 logger.warning("跳过不可读取的 manifest：%s, error=%s", manifest_path, exc)
+                continue
+            if is_read is not None and manifest.paper.is_read != is_read:
                 continue
             if reviewed is not None and manifest.paper.reviewed is not reviewed:
                 continue
@@ -287,6 +292,39 @@ class PaperRepository:
 
         return self.get_paper(slug)
 
+    def change_tags(self, slugs: list[str], *, add: list[str], remove: list[str]) -> list[PaperListItem]:
+        def merge(paper: PaperAssetMeta) -> dict[str, Any]:
+            tags = [tag for tag in paper.tags if tag not in remove]
+            tags.extend(tag for tag in add if tag not in tags)
+            return {"tags": tags}
+
+        return self._change_library_metadata(slugs, merge)
+
+    def set_read(self, slugs: list[str], *, is_read: bool) -> list[PaperListItem]:
+        return self._change_library_metadata(slugs, lambda _: {"is_read": is_read})
+
+    def _change_library_metadata(
+        self, slugs: list[str], changes: Callable[[PaperAssetMeta], dict[str, Any]]
+    ) -> list[PaperListItem]:
+        """Merge a narrow update into each latest manifest under its normal write lock."""
+        root = self.settings.resolved_artifacts_dir()
+        paths = [root / validate_slug(slug) / "manifest.json" for slug in dict.fromkeys(slugs)]
+        for path in paths:
+            if not path.is_file():
+                raise PaperNotFoundError(f"assets manifest does not exist: {path}")
+
+        results = []
+        for path in paths:
+            with FileLock(str(path.parent / ".paper-wiki.lock")):
+                manifest = self._read_manifest_path(path)
+                updated = PaperAssetMeta.model_validate({**manifest.paper.model_dump(), **changes(manifest.paper)})
+                if updated != manifest.paper:
+                    manifest.paper = updated
+                    manifest.updated_at = self._now()
+                    self._write_json_atomic(path, manifest.model_dump(mode="json"))
+                results.append(self._list_item(manifest, path.parent))
+        return results
+
     def set_reviewed(self, slugs: list[str], *, reviewed: bool) -> list[PaperDetail]:
         """Set both review gates for a management-page batch operation."""
         results: list[PaperDetail] = []
@@ -362,14 +400,22 @@ class PaperRepository:
 
     def _list_item(self, manifest: AssetsManifest, artifact_dir: Path) -> PaperListItem:
         sci_pattern = self._read_optional_json(artifact_dir / "sci_pattern.json") or {}
+        package = self._read_optional_json(artifact_dir / "wechat" / "package.json") or {}
+        if not isinstance(package, dict):
+            package = {}
+        published = package.get("published_at")
         return PaperListItem(
             arxiv_id=self._effective_arxiv_id(manifest),
+            created_at=manifest.created_at,
+            summary_preview=self._summary_preview(artifact_dir, package),
+            tags=manifest.paper.tags,
             slug=manifest.slug,
             title=manifest.paper.title or manifest.slug,
             authors=manifest.paper.authors,
             abstract=manifest.paper.abstract,
             year=manifest.paper.year,
             venue=manifest.paper.venue,
+            is_read=manifest.paper.is_read,
             reviewed=manifest.paper.reviewed,
             updated_at=manifest.updated_at,
             has_summary=(artifact_dir / "summary.md").is_file(),
@@ -377,7 +423,7 @@ class PaperRepository:
             has_sci_pattern=(artifact_dir / "sci_pattern.json").is_file(),
             primary_pattern=str(sci_pattern.get("primary_pattern") or ""),
             primary_pattern_name=str(sci_pattern.get("primary_pattern_name") or ""),
-            wechat_published_at=self._wechat_published_at(artifact_dir),
+            wechat_published_at=published.strip() if isinstance(published, str) and published.strip() else None,
         )
 
     def _effective_arxiv_id(self, manifest: AssetsManifest) -> str:
@@ -398,14 +444,22 @@ class PaperRepository:
         except Exception:
             return ""
 
-    def _wechat_published_at(self, artifact_dir: Path) -> str | None:
-        payload = self._read_optional_json(artifact_dir / "wechat" / "package.json")
-        if not isinstance(payload, dict):
-            return None
-        value = payload.get("published_at")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-        return None
+    @staticmethod
+    def _summary_preview(artifact_dir: Path, package: dict[str, Any]) -> str:
+        """Expose a short, searchable reading cue without shipping entire notes."""
+        headline = str(package.get("title") or "").strip()
+        digest = str(package.get("digest") or "").strip()
+        if not digest:
+            try:
+                with (artifact_dir / "summary.md").open(encoding="utf-8", errors="replace") as note:
+                    for line in note.read(1200).splitlines():
+                        text = line.strip().lstrip("> ").replace("**", "").removeprefix("一句话导读：")
+                        if text and not text.startswith(("#", "![", "<", "---")):
+                            digest = text
+                            break
+            except OSError:
+                pass
+        return " · ".join(filter(None, (headline, digest)))[:240]
 
 
     def _matches_query(self, item: PaperListItem, query: str) -> bool:
@@ -413,8 +467,11 @@ class PaperRepository:
         haystack = " ".join(
             [
                 item.slug,
+                item.arxiv_id,
+                " ".join(item.tags),
                 item.title,
                 item.abstract,
+                item.summary_preview,
                 item.venue,
                 " ".join(item.authors),
                 item.primary_pattern,

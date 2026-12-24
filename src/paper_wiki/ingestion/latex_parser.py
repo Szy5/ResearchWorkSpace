@@ -63,6 +63,142 @@ _GENERIC_EMAIL_DOMAINS = {
     "net",
 }
 
+_RESERVED_LATEX_MACROS = frozenset({
+    "maketitle",
+    "title",
+    "author",
+    "date",
+    "abstract",
+    "section",
+    "subsection",
+    "subsubsection",
+    "paragraph",
+    "subparagraph",
+    "chapter",
+    "part",
+    "textbf",
+    "textit",
+    "texttt",
+    "textsc",
+    "textsf",
+    "textrm",
+    "emph",
+    "underline",
+    "color",
+    "textcolor",
+    "colorbox",
+    "url",
+    "href",
+    "cite",
+    "citep",
+    "citet",
+    "citealp",
+    "citealt",
+    "ref",
+    "eqref",
+    "autoref",
+    "cref",
+    "Cref",
+    "label",
+    "footnote",
+    "footnotetext",
+    "thanks",
+    "caption",
+    "includegraphics",
+    "item",
+    "and",
+    "And",
+    "AND",
+    "quad",
+    "qquad",
+    "hfill",
+    "newline",
+    "xspace",
+    "arraystretch",
+    "baselinestretch",
+    "topfraction",
+    "bottomfraction",
+    "dbltopfraction",
+    "textfraction",
+    "floatpagefraction",
+    "dblfloatpagefraction",
+    "headrule",
+    "footrule",
+    "today",
+    "figurename",
+    "tablename",
+    "refname",
+    "bibname",
+    "contentsname",
+    "appendixname",
+    "proofname",
+    "UrlFont",
+    "rmdefault",
+    "sfdefault",
+    "ttdefault",
+    "familydefault",
+    "encodingdefault",
+    "seriesdefault",
+    "shapedefault",
+    "labelitemi",
+    "labelitemii",
+    "labelitemiii",
+    "labelenumi",
+    "labelenumii",
+    "itemsep",
+    "parskip",
+    "parindent",
+    "textwidth",
+    "linewidth",
+    "columnsep",
+    "baselineskip",
+    "tabcolsep",
+    "fboxsep",
+    "fboxrule",
+})
+
+_UNSAFE_MACRO_BODY_RE = re.compile(
+    r"\\(?:begin|end|def|gdef|edef|xdef|let|newcommand|renewcommand|providecommand|DeclareRobustCommand|"
+    r"setlength|addtolength|fontsize|selectfont|fontfamily|fontencoding|fontseries|fontshape|"
+    r"raggedright|raggedleft|centering|vbox|hbox|hrule|rule|par|begingroup|endgroup|"
+    r"if[a-zA-Z]*|csname|endcsname|usebox|savebox|sbox|includegraphics|Needspace|"
+    r"pagestyle|thispagestyle|footnotetext|footnote|thanks|label|ref|cite[a-z]*|"
+    r"makeatletter|makeatother|catcode|penalty|vskip|hskip|vspace|hspace|setlist|"
+    r"definecolor|hypersetup|newtcolorbox|maketitle|section|subsection|paragraph|item)\b"
+)
+
+_MACRO_DEF_START_RE = re.compile(
+    r"\\(?P<kind>(?:re|provide)?newcommand|DeclareRobustCommand|[gex]?def)(?P<star>\*?)\s*"
+    r"(?:\{\s*\\(?P<braced_name>[A-Za-z]+)\s*\}|\\(?P<bare_name>[A-Za-z]+))"
+)
+
+_STYLE_SWITCH_RE = re.compile(
+    r"\\(?:bfseries|mdseries|itshape|upshape|scshape|slshape|rmfamily|sffamily|ttfamily|"
+    r"normalfont|selectfont|protect|relax|noindent|centering|raggedright|raggedleft|"
+    r"tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|"
+    r"bf|it|rm|sf|tt|sc|par|medskip|smallskip|bigskip)\b"
+)
+
+_TEX_GLUE_ASSIGN_RE = re.compile(
+    r"\\(?:spaceskip|xspaceskip|baselineskip|lineskip|parindent|parskip|leftskip|rightskip|tabskip)"
+    r"\s*=\s*[-+]?\d*\.?\d+\s*(?:pt|em|ex|cm|mm|in|pc|bp|dd|cc|sp|mu)\b"
+    r"(?:\s*(?:plus|minus)\s*[-+]?\d*\.?\d+\s*(?:pt|em|ex|cm|mm|in|pc|bp|dd|cc|sp|mu)\b)*"
+)
+
+_DROP_2ARG_CMD_RE = re.compile(
+    r"\\(?:fontsize|setlength|addtolength|rule|definecolor|setcounter|addtocounter|colorlet)\*?(?![A-Za-z])"
+)
+_DROP_1ARG_CMD_RE = re.compile(
+    r"\\(?:includegraphics|hspace|vspace|hskip|vskip|phantom|hphantom|vphantom|usebox|"
+    r"thanks|footnote|footnotetext|label|color|pagecolor|fontfamily|fontencoding|"
+    r"fontseries|fontshape|hypersetup)\*?(?![A-Za-z])"
+)
+_UNWRAP_3ARG_CMD_RE = re.compile(r"\\resizebox\*?(?![A-Za-z])")
+_UNWRAP_2ARG_CMD_RE = re.compile(
+    r"\\(?:textcolor|colorbox|raisebox|scalebox|href|hyperlink|hypertarget|texorpdfstring)\*?(?![A-Za-z])"
+)
+_IF_FILE_EXISTS_RE = re.compile(r"\\IfFileExists\b")
+
 
 def _looks_like_person(name: str) -> bool:
     """排除 MBZUAI、PolyU、MIT CSAIL 这类混在作者行里的机构缩写。"""
@@ -97,10 +233,10 @@ class LaTeXParser:
         # 2. 组成一份完整 LaTeX 文本
         merged = self._inline_inputs(entry, paper_dir)
         
-        # 元数据和章节切分需要保留 LaTeX 命令结构，因此这里只先去注释。
-        cleaned_for_meta = self._strip_comments(merged)
+        # 元数据和章节切分需要保留 LaTeX 命令结构，因此这里先去注释并展开简单的无参宏（如 \method）。
+        cleaned_for_meta = self._expand_simple_macros(self._strip_comments(merged))
 
-        title = self._extract_command(cleaned_for_meta, "title")
+        title = self._extract_title(cleaned_for_meta)
         authors = self._extract_authors(cleaned_for_meta)
         abstract = self._extract_abstract(cleaned_for_meta)
         sections = self._split_by_section(cleaned_for_meta)
@@ -123,7 +259,7 @@ class LaTeXParser:
             matched_sections=matched_flags,
             title=title or paper_dir.name,
             authors=authors,
-            abstract=self._strip_latex_noise(abstract),
+            abstract=abstract,
             entry_file=str(entry.relative_to(paper_dir)),
         )
 
@@ -376,9 +512,6 @@ class LaTeXParser:
         text = re.sub(r"\\ref\{([^{}]*)\}", r"\1", text)
         text = re.sub(r"\\cite[tpa]?\*?(?:\[[^\]]*\]){0,2}\{([^{}]*)\}", r"[\1]", text)
         text = re.sub(r"\\url\{([^{}]*)\}", r"\1", text)
-        text = re.sub(r"\\(textit|textbf|emph|texttt|underline)\{([^{}]*)\}", r"\2", text)
-        text = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?", " ", text)
-        text = re.sub(r"[{}]", "", text)
         text = self._clean_inline_latex(text)
         text = re.sub(r"\n{3,}", "\n\n", text)
         text = re.sub(r"[ \t]{2,}", " ", text)
@@ -449,6 +582,39 @@ class LaTeXParser:
             if content.strip()
         )
         return (essential + "\n\n" + tail[:remaining].rsplit(" ", 1)[0].strip() + "\n\n[TRUNCATED]").strip()
+
+    def _extract_title(self, text: str) -> str:
+        """提取论文标题，兼容 \\title / \\icmltitle / \\icmltitlerunning 及 hypersetup pdftitle 兜底。"""
+        candidate = ""
+        for command in ("title", "icmltitle", "icmltitlerunning"):
+            raw = self._extract_command_raw(text, command)
+            if not raw:
+                continue
+            cleaned = self._clean_inline_latex(raw)
+            if cleaned:
+                candidate = cleaned
+                break
+        if not candidate or candidate.startswith(":"):
+            pdftitle = self._extract_hypersetup_pdftitle(text)
+            if pdftitle and (not candidate or len(pdftitle) > len(candidate)):
+                return pdftitle
+        return candidate
+
+    def _extract_hypersetup_pdftitle(self, text: str) -> str:
+        for args in self._iter_command_args(text, "hypersetup"):
+            body = args[0]
+            match = re.search(r"\bpdftitle\s*=\s*", body)
+            if not match:
+                continue
+            pos = match.end()
+            if pos < len(body) and body[pos] == "{":
+                closing = self._matching_brace(body, pos)
+                if closing is not None:
+                    raw = body[pos + 1 : closing]
+                    cleaned = self._clean_inline_latex(raw)
+                    if cleaned:
+                        return cleaned
+        return ""
 
     def _extract_command(self, text: str, command: str) -> str:
         """提取 \\title / \\author 这类命令，手动计数花括号以兼容嵌套命令。"""
@@ -612,10 +778,273 @@ class LaTeXParser:
             lines.append(re.sub(r"(?<!\\)%.*$", "", line))
         return "\n".join(lines)
 
+    def _expand_simple_macros(self, text: str) -> str:
+        """展开导言区定义的简单无参文本宏（如 \\newcommand{\\method}{\\textsc{RRSI}\\xspace}）。"""
+        macros, def_spans = self._extract_simple_macros(text)
+        if not macros:
+            return text
+
+        # Protect macro definition statements and verbatim-like environments from self-expansion.
+        protected_spans = list(def_spans)
+        for env in ("verbatim", "lstlisting", "minted"):
+            for match in re.finditer(
+                rf"\\begin\{{{env}\}}.*?\\end\{{{env}\}}",
+                text,
+                flags=re.DOTALL | re.IGNORECASE,
+            ):
+                protected_spans.append((match.start(), match.end()))
+
+        protected_spans.sort()
+        merged_spans: list[tuple[int, int]] = []
+        for start, end in protected_spans:
+            if merged_spans and start <= merged_spans[-1][1]:
+                merged_spans[-1] = (merged_spans[-1][0], max(merged_spans[-1][1], end))
+            else:
+                merged_spans.append((start, end))
+
+        pattern = re.compile(
+            r"(?<!\\)\\("
+            + "|".join(re.escape(name) for name in sorted(macros, key=len, reverse=True))
+            + r")(?![A-Za-z@])(?:\{\})?"
+        )
+
+        def _expand_segment(segment: str) -> str:
+            def _repl(match: re.Match[str]) -> str:
+                body = macros[match.group(1)]
+                if re.search(r"\\xspace\s*$", body):
+                    trimmed = re.sub(r"\\xspace\s*$", "", body)
+                    next_char = segment[match.end()] if match.end() < len(segment) else ""
+                    if next_char and (next_char.isalnum() or next_char in "(["):
+                        return trimmed + " "
+                    return trimmed
+                return body
+
+            return pattern.sub(_repl, segment)
+
+        out: list[str] = []
+        cursor = 0
+        for start, end in merged_spans:
+            if cursor < start:
+                out.append(_expand_segment(text[cursor:start]))
+            out.append(text[start:end])
+            cursor = end
+        if cursor < len(text):
+            out.append(_expand_segment(text[cursor:]))
+        return "".join(out)
+
+    def _extract_simple_macros(self, text: str) -> tuple[dict[str, str], list[tuple[int, int]]]:
+        """从导言区提取安全的 0 参数文本宏定义，并返回需保护的定义区间。"""
+        doc_match = re.search(r"\\begin\{document\}", text)
+        scope = text[: doc_match.start()] if doc_match else text
+        macros: dict[str, str] = {}
+        def_spans: list[tuple[int, int]] = []
+
+        pos = 0
+        while True:
+            match = _MACRO_DEF_START_RE.search(scope, pos)
+            if match is None:
+                break
+            kind = match.group("kind")
+            name = match.group("braced_name") or match.group("bare_name") or ""
+            cursor = match.end()
+            while cursor < len(scope) and scope[cursor].isspace():
+                cursor += 1
+
+            is_zero_arg = True
+            if kind.endswith("newcommand") or kind == "DeclareRobustCommand":
+                if cursor < len(scope) and scope[cursor] == "[":
+                    bracket_end = scope.find("]", cursor)
+                    if bracket_end == -1:
+                        pos = match.end()
+                        continue
+                    nargs_raw = scope[cursor + 1 : bracket_end].strip()
+                    if nargs_raw != "0":
+                        is_zero_arg = False
+                    cursor = bracket_end + 1
+                    while cursor < len(scope) and scope[cursor].isspace():
+                        cursor += 1
+                    if cursor < len(scope) and scope[cursor] == "[":
+                        # Default optional arg -> parameterized macro.
+                        is_zero_arg = False
+                        opt_end = scope.find("]", cursor)
+                        if opt_end != -1:
+                            cursor = opt_end + 1
+                            while cursor < len(scope) and scope[cursor].isspace():
+                                cursor += 1
+
+            if cursor >= len(scope) or scope[cursor] != "{":
+                pos = match.end()
+                continue
+            closing = self._matching_brace(scope, cursor)
+            if closing is None:
+                pos = match.end()
+                continue
+
+            body = scope[cursor + 1 : closing].strip()
+            def_spans.append((match.start(), closing + 1))
+            pos = closing + 1
+
+            if not is_zero_arg or not self._is_safe_text_macro(name, body):
+                continue
+            macros[name] = body
+
+        # Resolve chained macro references (e.g. \ours -> \method) with cycle guard.
+        if macros:
+            chain_re = re.compile(
+                r"(?<!\\)\\("
+                + "|".join(re.escape(name) for name in sorted(macros, key=len, reverse=True))
+                + r")(?![A-Za-z@])(?:\{\})?"
+            )
+            for _ in range(4):
+                changed = False
+                for key, value in list(macros.items()):
+                    updated = chain_re.sub(
+                        lambda m, _key=key: macros[m.group(1)] if m.group(1) != _key else m.group(0),
+                        value,
+                    )
+                    if updated != value and len(updated) <= 240:
+                        macros[key] = updated
+                        changed = True
+                if not changed:
+                    break
+
+        return macros, def_spans
+
+    @staticmethod
+    def _is_safe_text_macro(name: str, body: str) -> bool:
+        if len(name) < 2 or name in _RESERVED_LATEX_MACROS or name.startswith("the"):
+            return False
+        if not body or len(body) > 240:
+            return False
+        if "#" in body or "@" in body:
+            return False
+        if _UNSAFE_MACRO_BODY_RE.search(body):
+            return False
+        if re.search(rf"(?<!\\)\\{re.escape(name)}(?![A-Za-z])", body):
+            return False
+        return True
+
+    def _transform_brace_commands(
+        self,
+        text: str,
+        cmd_re: re.Pattern[str],
+        *,
+        n_args: int,
+        transform,
+    ) -> str:
+        """按花括号配对解析并替换带参数的 LaTeX 命令（兼容任意嵌套与可选 [...] 参数）。"""
+        out: list[str] = []
+        cursor = 0
+        length = len(text)
+        while cursor < length:
+            match = cmd_re.search(text, cursor)
+            if match is None:
+                out.append(text[cursor:])
+                break
+            pos = match.end()
+            args: list[str] = []
+            while len(args) < n_args:
+                while pos < length and text[pos].isspace():
+                    pos += 1
+                while pos < length and text[pos] == "[":
+                    bracket_end = self._matching_bracket(text, pos)
+                    if bracket_end is None:
+                        break
+                    pos = bracket_end + 1
+                    while pos < length and text[pos].isspace():
+                        pos += 1
+                if pos >= length or text[pos] != "{":
+                    break
+                closing = self._matching_brace(text, pos)
+                if closing is None:
+                    break
+                args.append(text[pos + 1 : closing])
+                pos = closing + 1
+
+            if len(args) != n_args:
+                out.append(text[cursor : match.end()])
+                cursor = match.end()
+                continue
+
+            out.append(text[cursor : match.start()])
+            replacement = transform(args)
+            if match.start() > 0 and re.search(r"\\[A-Za-z]+$", text[cursor : match.start()]):
+                replacement = " " + replacement
+            out.append(replacement)
+            cursor = pos
+        return "".join(out)
+
+    @staticmethod
+    def _matching_bracket(text: str, start: int) -> int | None:
+        depth = 0
+        for index in range(start, len(text)):
+            char = text[index]
+            if char == "[" and (index == 0 or text[index - 1] != "\\"):
+                depth += 1
+            elif char == "]" and (index == 0 or text[index - 1] != "\\"):
+                depth -= 1
+                if depth == 0:
+                    return index
+        return None
+
     def _clean_inline_latex(self, text: str) -> str:
-        """把简单 inline LaTeX 命令退化为纯文本，作为轻量级预处理。"""
-        text = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^{}]*)\}", r"\1", text)
+        """把 inline LaTeX 命令退化为纯文本，清理换行/Logo/字体/颜色等排版指令。"""
+        if not text:
+            return ""
+        # 1. Line breaks (\\, \\*, \\[-0.12em]) and explicit spaces BEFORE stripping \commands.
+        text = re.sub(r"\\\\\*?(?:\[[^\]]*\])?", " ", text)
+        text = text.replace("\\ ", " ").replace("~", " ")
+        text = re.sub(r"\\xspace(?=[.,:;!?)\]'\"} /-]|$)", "", text)
+        text = re.sub(r"\\xspace\b", " ", text)
+        text = re.sub(r"\\LaTeX\b(?:\{\})?", "LaTeX", text)
+        text = re.sub(r"\\TeX\b(?:\{\})?", "TeX", text)
+
+        # Preserve escaped literal symbols.
+        escaped_tokens = {
+            r"\&": "\x01AMP\x01",
+            r"\%": "\x01PCT\x01",
+            r"\_": "\x01UND\x01",
+            r"\#": "\x01HASH\x01",
+            r"\$": "\x01DOL\x01",
+        }
+        for raw_seq, token in escaped_tokens.items():
+            text = text.replace(raw_seq, token)
+        text = re.sub(r"\\(?:,|;|!|:)", "", text)
+        text = re.sub(r"\\(?:quad|qquad|hfill|enspace|enskip)\b", " ", text)
+
+        # 2. Strip TeX glue/dimen register assignments and 0-arg font/layout switches.
+        text = _TEX_GLUE_ASSIGN_RE.sub(" ", text)
+        text = _STYLE_SWITCH_RE.sub(" ", text)
+
+        # 3. Iteratively drop layout commands and unwrap multi-arg/1-arg text wrappers.
+        for _ in range(8):
+            prev = text
+            text = self._transform_brace_commands(
+                text,
+                _IF_FILE_EXISTS_RE,
+                n_args=3,
+                transform=lambda a: a[1] if self._clean_inline_latex(a[1]) else a[2],
+            )
+            text = self._transform_brace_commands(text, _DROP_2ARG_CMD_RE, n_args=2, transform=lambda _: "")
+            text = self._transform_brace_commands(text, _DROP_1ARG_CMD_RE, n_args=1, transform=lambda _: "")
+            text = self._transform_brace_commands(text, _UNWRAP_3ARG_CMD_RE, n_args=3, transform=lambda a: a[2])
+            text = self._transform_brace_commands(text, _UNWRAP_2ARG_CMD_RE, n_args=2, transform=lambda a: a[1])
+            text = re.sub(
+                r"(?<!\\)\\[a-zA-Z]+\*?(?:\[[^\]]*\])?\{([^{}]*)\}",
+                lambda m: m.group(1),
+                text,
+            )
+            if text == prev:
+                break
+
+        # 4. Strip remaining standalone commands and grouping braces.
         text = re.sub(r"\\[a-zA-Z]+\*?", " ", text)
-        text = re.sub(r"[$^_{}]", " ", text)
+        text = text.replace("{", "").replace("}", "")
+        text = re.sub(r"[$^_]", " ", text)
+
+        for raw_seq, token in escaped_tokens.items():
+            text = text.replace(token, raw_seq[1])
+
         text = re.sub(r"\s+", " ", text)
+        text = re.sub(r"\s+([,:;!?])", r"\1", text)
         return text.strip()

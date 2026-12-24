@@ -1,11 +1,15 @@
 export type PaperListItem = {
   arxiv_id?: string
+  created_at?: string
+  summary_preview?: string
+  tags?: string[]
   slug: string
   title: string
   authors: string[]
   abstract: string
   year: number | null
   venue: string
+  is_read?: boolean
   reviewed: boolean
   updated_at: string
   has_summary: boolean
@@ -26,6 +30,7 @@ export type PaperMetaDTO = {
   url?: string
   code_url?: string
   tags: string[]
+  is_read?: boolean
   reviewed: boolean
   meta_reviewed: boolean
   prior_works_reviewed: boolean
@@ -333,8 +338,13 @@ async function request<T>(
   return response.json() as Promise<T>
 }
 
-export function listPapers(params: { reviewed?: boolean; q?: string } = {}) {
+export function listPapers(params: {
+  is_read?: boolean
+  reviewed?: boolean
+  q?: string
+} = {}) {
   const search = new URLSearchParams()
+  if (params.is_read !== undefined) search.set('is_read', String(params.is_read))
   if (params.reviewed !== undefined)
     search.set('reviewed', String(params.reviewed))
   if (params.q) search.set('q', params.q)
@@ -362,7 +372,7 @@ export type PaperMetaEdits = {
 export function updateMeta(
   slug: string,
   expectedUpdatedAt: string,
-  edits: PaperMetaEdits
+  edits: PaperMetaEdits | { is_read: boolean }
 ) {
   return request<PaperDetail>(`/api/papers/${encodeURIComponent(slug)}/meta`, {
     method: 'PATCH',
@@ -452,6 +462,16 @@ export function getPaperSourceSnippet(
   )
 }
 
+export type QAModels = {
+  default: string
+  models: string[]
+  stale: boolean
+}
+
+export function getQAModels() {
+  return request<QAModels>('/api/papers/qa/models')
+}
+
 export function getPaperQAHistory(slug: string) {
   return request<PaperQAHistory>(`/api/papers/${encodeURIComponent(slug)}/qa`)
 }
@@ -517,6 +537,20 @@ export function batchReview(slugs: string[], reviewed: boolean) {
   return request<PaperDetail[]>('/api/papers/batch-review', {
     method: 'POST',
     body: { slugs, reviewed }
+  })
+}
+
+export function batchRead(slugs: string[], is_read: boolean) {
+  return request<PaperListItem[]>('/api/papers/batch-read', {
+    method: 'POST',
+    body: { slugs, is_read }
+  })
+}
+
+export function batchTags(slugs: string[], add: string[], remove: string[]) {
+  return request<PaperListItem[]>('/api/papers/batch-tags', {
+    method: 'POST',
+    body: { slugs, add, remove }
   })
 }
 
@@ -1036,4 +1070,229 @@ export async function pollJob(
     }
     await new Promise((resolve) => window.setTimeout(resolve, intervalMs))
   }
+}
+
+export type RadarWeekSummary = {
+  week_id: string
+  date_range_zh?: string
+  start_date: string
+  end_date: string
+  categories: string[]
+  total_papers: number
+  industry_hit_count: number
+  academic_hit_count: number
+  hf_hit_count: number
+  has_analysis: boolean
+  has_report: boolean
+  updated_at: string
+}
+
+export type RadarWeeksResponse = {
+  default_week: string
+  default_categories: string
+  weeks: RadarWeekSummary[]
+}
+
+export type RadarPaperSummary = {
+  arxiv_id: string
+  title: string
+  title_zh?: string
+  summary_zh?: string
+  brief_tag?: string
+  url: string
+  authors: string[]
+  primary_category: string
+  categories: string[]
+  track: string
+  track_zh?: string
+  paper_type: string
+  hf_upvotes: number
+  hf_comments: number
+  hf_organization: string
+  github_stars?: number | null
+  code_urls: string[]
+  model_urls: string[]
+  accepted_venue?: string | null
+  matched_industry_labs: string[]
+  matched_academic_groups: string[]
+  matched_pis: string[]
+  jev_quality?: number | null
+  jev_must_read?: number | null
+  composite_score: number
+  in_library: boolean
+  abstract: string
+}
+
+export type RadarLabGroup = {
+  entity_id: string
+  entity_name: string
+  display_name?: string
+  entity_kind: 'industry' | 'academic'
+  region: 'global' | 'china'
+  subtitle: string
+  total_papers: number
+  featured_ids: string[]
+  overflow_ids: string[]
+}
+
+export type RadarHfItem = {
+  rank: number
+  arxiv_id: string
+  upvotes: number
+  num_comments: number
+  covered_in_part2: boolean
+  part2_entity: string
+}
+
+export type RadarTrackStat = {
+  track: string
+  count: number
+  share_pct: number
+  prev_week_count?: number | null
+  wow_delta_pct?: number | null
+}
+
+export type RadarBurstTerm = {
+  term: string
+  current_count: number
+  baseline_avg: number
+  burst_score: number
+}
+
+export type RadarWeekDetail = {
+  week_id: string
+  date_range_zh?: string
+  start_date: string
+  end_date: string
+  categories: string[]
+  total_papers: number
+  analysis: {
+    week_id: string
+    jev_evaluated_count: number
+    html_verified_count: number
+    stats: {
+      total_papers: number
+      new_v1_count: number
+      updated_v2_count: number
+      prev_week_id?: string | null
+      prev_week_total?: number | null
+      wow_delta_pct?: number | null
+      code_paper_count: number
+      code_rate_pct: number
+      model_paper_count: number
+      hf_hit_count: number
+      industry_lab_hit_count: number
+      academic_group_hit_count: number
+      track_stats: RadarTrackStat[]
+      burst_terms: RadarBurstTerm[]
+    }
+    industry_groups: RadarLabGroup[]
+    academic_groups: RadarLabGroup[]
+    hf_highlights: RadarHfItem[]
+  } | null
+  charts: Record<string, string>
+  papers_by_id: Record<string, RadarPaperSummary>
+  hf_top_ids?: string[]
+  report_markdown: string
+  has_html: boolean
+  wechat_package: {
+    title?: string
+    author?: string
+    digest?: string
+    renderer?: string
+    theme?: string
+    last_media_id?: string
+    uploaded_image_count?: number
+    prepared_at?: string
+    published_at?: string
+  } | null
+}
+
+export type RadarWatchlistPayload = {
+  path: string
+  yaml_content: string
+  industry_lab_count: number
+  academic_group_count: number
+  track_count: number
+}
+
+export function listRadarWeeks() {
+  return request<RadarWeeksResponse>('/api/radar/weeks')
+}
+
+export function getRadarWeekDetail(weekId: string) {
+  return request<RadarWeekDetail>(
+    `/api/radar/weeks/${encodeURIComponent(weekId)}`
+  )
+}
+
+export function runRadarJob(payload: {
+  week_id?: string
+  categories?: string
+  mode?: 'agent' | 'workflow'
+  backfill_weeks?: number
+  harvest?: boolean
+  use_jev?: boolean
+  use_html_verify?: boolean
+  use_llm?: boolean
+}) {
+  return request<JobResponse>('/api/radar/run', {
+    method: 'POST',
+    body: payload
+  })
+}
+
+export function getRadarWatchlist() {
+  return request<RadarWatchlistPayload>('/api/radar/watchlist')
+}
+
+export function saveRadarWatchlist(yamlContent: string) {
+  return request<RadarWatchlistPayload>('/api/radar/watchlist', {
+    method: 'PUT',
+    body: { yaml_content: yamlContent }
+  })
+}
+
+export function saveRadarReport(weekId: string, markdown: string) {
+  return request<{
+    week_id: string
+    report_path: string
+    lint: { ok: boolean; errors: string[]; warnings: string[]; char_count: number }
+  }>(`/api/radar/weeks/${encodeURIComponent(weekId)}/report`, {
+    method: 'PUT',
+    body: { markdown }
+  })
+}
+
+export function prepareRadarWeChat(
+  weekId: string,
+  payload: {
+    renderer?: 'cursor' | 'local'
+    theme?: string
+    title?: string
+    author?: string
+    digest?: string
+  }
+) {
+  return request<JobResponse>(
+    `/api/radar/weeks/${encodeURIComponent(weekId)}/prepare-wechat`,
+    { method: 'POST', body: payload }
+  )
+}
+
+export function publishRadarWeChat(
+  weekId: string,
+  payload: {
+    renderer?: 'cursor' | 'local'
+    theme?: string
+    title?: string
+    author?: string
+    digest?: string
+    reuse_existing_html?: boolean
+  }
+) {
+  return request<JobResponse>(
+    `/api/radar/weeks/${encodeURIComponent(weekId)}/publish-wechat`,
+    { method: 'POST', body: payload }
+  )
 }

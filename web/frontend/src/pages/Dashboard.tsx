@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import PageHeading from '../components/PageHeading'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowUpRight,
   BookOpen,
   Check,
-  CheckCircle2,
-  Clock,
   ExternalLink,
-  FileText,
   GitBranch,
   Layers,
+  LibraryBig,
   Loader2,
   Plus,
   Search
@@ -17,50 +16,40 @@ import {
   ClustersResponse,
   FoundationPaperItem,
   FoundationsResponse,
-  PaperListItem,
   fetchPaper,
   getLineageClusters,
   getLineageFoundations
 } from '../api/client'
-import useScrollMemory from '../hooks/useScrollMemory'
+import LibraryBrowser, {
+  LibraryBrowserProps
+} from '../components/LibraryBrowser'
 
-type Props = {
-  papers: PaperListItem[]
-  selectedSlug: string | null
-  loading: boolean
-  error: string | null
-  reviewedFilter: boolean | undefined
-  onSelect: (slug: string) => void
-  onReviewedFilter: (reviewed: boolean | undefined) => void
-  query?: string
-  onQuery?: (query: string) => void
+type Props = LibraryBrowserProps & {
   onRetry?: () => void
   onSearchInDiscovery?: (query: string) => void
-  layout?: 'page' | 'drawer'
 }
 
-export default function Dashboard({
-  papers,
-  selectedSlug,
-  loading,
-  error,
-  reviewedFilter,
-  onSelect,
-  onReviewedFilter,
-  query = '',
-  onQuery,
-  onRetry,
-  onSearchInDiscovery,
-  layout = 'drawer'
-}: Props) {
-  const list = useRef<HTMLDivElement>(null)
+export default function Dashboard(props: Props) {
+  const {
+    papers,
+    loading,
+    error,
+    onSelect,
+    onRetry,
+    onSearchInDiscovery,
+    layout
+  } = props
   const isPage = layout === 'page'
 
-  const [tab, setTab] = useState<'papers' | 'clusters' | 'foundations'>('papers')
+  const [tab, setTab] = useState<'papers' | 'clusters' | 'foundations'>(
+    'papers'
+  )
   const [onlyUnread, setOnlyUnread] = useState(true)
   const [foundationsData, setFoundationsData] =
     useState<FoundationsResponse | null>(null)
-  const [clustersData, setClustersData] = useState<ClustersResponse | null>(null)
+  const [clustersData, setClustersData] = useState<ClustersResponse | null>(
+    null
+  )
   const [clustersLoading, setClustersLoading] = useState(false)
   const [unreadCount, setUnreadCount] = useState<number | null>(null)
   const [clusterCount, setClusterCount] = useState<number | null>(null)
@@ -71,17 +60,15 @@ export default function Dashboard({
   const [submittedIds, setSubmittedIds] = useState<Set<string>>(() => new Set())
   const [ingestNotice, setIngestNotice] = useState('')
 
-  useScrollMemory(
-    list,
-    `paper-wiki.library-scroll.${layout}.${tab}.${query}.${reviewedFilter}`,
-    !loading
-  )
-
   // Prefetch unread foundations & cluster counts in page mode so tab badges stay live.
   useEffect(() => {
     if (!isPage) return
     let cancelled = false
-    void getLineageFoundations({ limit: 50, only_unread: true, min_citations: 2 })
+    void getLineageFoundations({
+      limit: 50,
+      only_unread: true,
+      min_citations: 2
+    })
       .then((res) => {
         if (!cancelled) {
           setUnreadCount(res.total_foundations)
@@ -196,155 +183,96 @@ export default function Dashboard({
       className={isPage ? 'library-page' : 'library-panel'}
       aria-label="论文库"
     >
-      <header className={isPage ? 'library-page-header' : 'library-header'}>
-        {isPage ? (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <p className="eyebrow">YOUR LIBRARY &amp; LINEAGE</p>
-                <div className="mt-1.5 flex flex-wrap items-center gap-3">
-                  <h1 className="library-page-title">论文库</h1>
-                  <div
-                    className="channel-tabs"
-                    role="tablist"
-                    aria-label="论文库视图切换"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === 'papers'}
-                      className={`channel-tab ${tab === 'papers' ? 'is-active' : ''}`}
-                      onClick={() => setTab('papers')}
-                    >
-                      <BookOpen size={13} />
-                      <span>已收录论文</span>
-                      <span className="channel-count">{papers.length}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === 'clusters'}
-                      className={`channel-tab ${tab === 'clusters' ? 'is-active' : ''}`}
-                      onClick={() => setTab('clusters')}
-                    >
-                      <Layers size={13} />
-                      <span>研究脉络簇</span>
-                      {clusterCount !== null && (
-                        <span className="channel-count">{clusterCount}</span>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={tab === 'foundations'}
-                      className={`channel-tab ${tab === 'foundations' ? 'is-active' : ''}`}
-                      onClick={() => setTab('foundations')}
-                    >
-                      <GitBranch size={13} />
-                      <span>高频基石 · 待补课</span>
-                      {unreadCount !== null && (
-                        <span className="channel-count">{unreadCount}</span>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {tab === 'papers' ? (
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="library-search library-search-page">
-                    <Search size={15} />
-                    <input
-                      aria-label="搜索我的论文"
-                      placeholder="搜索标题、作者或 arXiv ID…"
-                      value={query}
-                      onChange={(e) => onQuery?.(e.target.value)}
-                    />
-                  </label>
-                  <div className="library-filters-pill" aria-label="核验筛选">
-                    {[
-                      { label: '全部', value: undefined },
-                      { label: '待核验', value: false },
-                      { label: '已核验', value: true }
-                    ].map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        aria-pressed={reviewedFilter === item.value}
-                        className={
-                          reviewedFilter === item.value ? 'is-selected' : ''
-                        }
-                        onClick={() => onReviewedFilter(item.value)}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : tab === 'foundations' ? (
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="library-search library-search-page">
-                    <Search size={15} />
-                    <input
-                      aria-label="筛选高频基石论文"
-                      placeholder="搜索基石论文或关联论文…"
-                      value={foundationQuery}
-                      onChange={(e) => setFoundationQuery(e.target.value)}
-                    />
-                  </label>
-                  <div className="library-filters-pill" aria-label="基石收录筛选">
-                    <button
-                      type="button"
-                      aria-pressed={onlyUnread}
-                      className={onlyUnread ? 'is-selected' : ''}
-                      onClick={() => setOnlyUnread(true)}
-                    >
-                      仅看未收录
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={!onlyUnread}
-                      className={!onlyUnread ? 'is-selected' : ''}
-                      onClick={() => setOnlyUnread(false)}
-                    >
-                      全部高频基石
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+      {isPage && (
+        <div className="library-page-header">
+          <PageHeading
+            icon={LibraryBig}
+            title="论文库"
+            description={
+              loading && !papers.length
+                ? '正在加载…'
+                : `共 ${papers.length} 篇论文，已读 ${papers.filter((p) => p.is_read).length} 篇`
+            }
+          >
+            <div
+              className="channel-tabs"
+              role="tablist"
+              aria-label="论文库视图切换"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'papers'}
+                className={`channel-tab ${tab === 'papers' ? 'is-active' : ''}`}
+                onClick={() => setTab('papers')}
+              >
+                <BookOpen size={13} />
+                <span>已收录论文</span>
+                <span className="channel-count">{papers.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'clusters'}
+                className={`channel-tab ${tab === 'clusters' ? 'is-active' : ''}`}
+                onClick={() => setTab('clusters')}
+              >
+                <Layers size={13} />
+                <span>研究脉络簇</span>
+                {clusterCount !== null && (
+                  <span className="channel-count">{clusterCount}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'foundations'}
+                className={`channel-tab ${tab === 'foundations' ? 'is-active' : ''}`}
+                onClick={() => setTab('foundations')}
+              >
+                <GitBranch size={13} />
+                <span>
+                  高频基石<span className="hidden md:inline"> · 待补课</span>
+                </span>
+                {unreadCount !== null && (
+                  <span className="channel-count">{unreadCount}</span>
+                )}
+              </button>
             </div>
-          </div>
-        ) : (
-          <>
-            <label className="library-search">
-              <Search size={14} />
-              <input
-                aria-label="搜索我的论文"
-                placeholder="搜索标题、作者或 ID"
-                value={query}
-                onChange={(e) => onQuery?.(e.target.value)}
-              />
-            </label>
-            <div className="library-filters" aria-label="核验筛选">
-              {[
-                { label: '全部', value: undefined },
-                { label: '待核验', value: false },
-                { label: '已核验', value: true }
-              ].map((item) => (
+          </PageHeading>
+          {tab === 'foundations' ? (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <label className="library-search library-search-page">
+                <Search size={15} />
+                <input
+                  aria-label="筛选高频基石论文"
+                  placeholder="搜索基石论文或关联论文…"
+                  value={foundationQuery}
+                  onChange={(e) => setFoundationQuery(e.target.value)}
+                />
+              </label>
+              <div className="library-filters-pill" aria-label="基石收录筛选">
                 <button
-                  key={item.label}
                   type="button"
-                  aria-pressed={reviewedFilter === item.value}
-                  className={reviewedFilter === item.value ? 'is-selected' : ''}
-                  onClick={() => onReviewedFilter(item.value)}
+                  aria-pressed={onlyUnread}
+                  className={onlyUnread ? 'is-selected' : ''}
+                  onClick={() => setOnlyUnread(true)}
                 >
-                  {item.label}
+                  仅看未收录
                 </button>
-              ))}
+                <button
+                  type="button"
+                  aria-pressed={!onlyUnread}
+                  className={!onlyUnread ? 'is-selected' : ''}
+                  onClick={() => setOnlyUnread(false)}
+                >
+                  全部高频基石
+                </button>
+              </div>
             </div>
-          </>
-        )}
-      </header>
+          ) : null}
+        </div>
+      )}
 
       {error && tab === 'papers' && (
         <div role="alert" className="alert-error m-3">
@@ -356,7 +284,7 @@ export default function Dashboard({
       )}
 
       {isPage && tab === 'clusters' ? (
-        <div ref={list} className="library-page-grid-wrap">
+        <div className="library-page-grid-wrap">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
             <p>
               由 NetworkX 内存图基于直接引用与共引前作自动社区发现：已将{' '}
@@ -485,7 +413,7 @@ export default function Dashboard({
           )}
         </div>
       ) : isPage && tab === 'foundations' ? (
-        <div ref={list} className="library-page-grid-wrap">
+        <div className="library-page-grid-wrap">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
             <p>
               自动从库内{' '}
@@ -684,132 +612,7 @@ export default function Dashboard({
           )}
         </div>
       ) : (
-        <div
-          ref={list}
-          className={isPage ? 'library-page-grid-wrap' : 'library-list'}
-          aria-busy={loading}
-        >
-          {loading && !papers.length ? (
-            <div className={isPage ? 'library-grid' : 'space-y-3 p-4'}>
-              {[1, 2, 3, 4].map((i) => (
-                <div key={i} className="loading-skeleton h-36 rounded-2xl" />
-              ))}
-            </div>
-          ) : !papers.length ? (
-            <div className="empty-state my-10">
-              <FileText size={26} className="mx-auto mb-3 text-muted" />
-              <p className="text-sm font-medium text-ink">
-                {query || reviewedFilter !== undefined
-                  ? '没有符合条件的论文'
-                  : '从第一篇论文开始'}
-              </p>
-              <p className="mt-2 text-xs leading-6 text-body">
-                {query || reviewedFilter !== undefined
-                  ? '调整搜索词或核验筛选后再试。'
-                  : '去发现页搜索或粘贴 arXiv ID 添加论文。'}
-              </p>
-            </div>
-          ) : isPage ? (
-            <div className="library-grid">
-              {papers.map((paper) => (
-                <button
-                  key={paper.slug}
-                  type="button"
-                  className={`library-card group ${selectedSlug === paper.slug ? 'is-selected' : ''}`}
-                  aria-current={selectedSlug === paper.slug ? 'true' : undefined}
-                  onClick={() => onSelect(paper.slug)}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="meta-chip">
-                        {paper.venue || 'arXiv'}
-                        {paper.year ? ` · ${paper.year}` : ''}
-                      </span>
-                      {paper.primary_pattern && (
-                        <span className="meta-chip is-amber">
-                          {paper.primary_pattern_name || paper.primary_pattern}
-                        </span>
-                      )}
-                    </div>
-                    <span
-                      className={`inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                        paper.reviewed
-                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                          : 'bg-fog text-muted'
-                      }`}
-                    >
-                      {paper.reviewed ? (
-                        <>
-                          <CheckCircle2 size={11} aria-label="已核验" />
-                          已核验
-                        </>
-                      ) : (
-                        <>
-                          <Clock size={11} />
-                          待核验
-                        </>
-                      )}
-                    </span>
-                  </div>
-
-                  <h2 className="library-card-title">{paper.title}</h2>
-
-                  <p className="mt-1.5 truncate text-xs text-muted">
-                    {paper.authors.slice(0, 3).join(', ') || paper.slug}
-                    {paper.authors.length > 3 ? ' et al.' : ''}
-                  </p>
-
-                  <p className="mt-2.5 line-clamp-2 text-[13px] leading-6 text-body">
-                    {paper.abstract || '打开查看论文摘要与原文对照'}
-                  </p>
-
-                  <div className="mt-auto flex items-center justify-between pt-4 text-[11px] text-muted">
-                    <span className="font-mono">
-                      {paper.arxiv_id || paper.slug}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-medium text-moss opacity-0 transition-opacity group-hover:opacity-100">
-                      查看摘要 <ArrowUpRight size={12} />
-                    </span>
-                  </div>
-                </button>
-              ))}
-            </div>
-          ) : (
-            papers.map((paper) => (
-              <button
-                key={paper.slug}
-                type="button"
-                className={`library-item ${selectedSlug === paper.slug ? 'is-selected' : ''}`}
-                aria-current={selectedSlug === paper.slug ? 'true' : undefined}
-                onClick={() => onSelect(paper.slug)}
-              >
-                <div className="flex items-start gap-2">
-                  <h2>{paper.title}</h2>
-                  {paper.reviewed && (
-                    <CheckCircle2
-                      className="mt-1 flex-none text-emerald-600 dark:text-emerald-400"
-                      size={13}
-                      aria-label="已核验"
-                    />
-                  )}
-                </div>
-                <p className="mt-1.5 truncate text-xs text-muted">
-                  {paper.authors.slice(0, 2).join(', ') || paper.slug}
-                  {paper.year ? ` · ${paper.year}` : ''}
-                </p>
-                <div className="mt-2 flex items-center gap-2 text-[10px] text-muted">
-                  {paper.venue && <span>{paper.venue}</span>}
-                  <span>{paper.reviewed ? '已核验' : '待核验'}</span>
-                  {paper.primary_pattern && (
-                    <span className="ml-auto font-medium text-copper">
-                      {paper.primary_pattern}
-                    </span>
-                  )}
-                </div>
-              </button>
-            ))
-          )}
-        </div>
+        <LibraryBrowser {...props} />
       )}
     </section>
   )

@@ -12,10 +12,11 @@ from paper_wiki.ingestion.agent.qa_agent import PaperQAAgent
 from paper_wiki.ingestion.pipeline import IngestPipeline
 from paper_wiki.web.error_handlers import register_error_handlers
 from paper_wiki.web.middleware import RequestIDMiddleware
-from paper_wiki.web.routers import jobs, lineage, markdown_publishing, papers, publish, recommendations, search, wechat
+from paper_wiki.web.routers import jobs, lineage, markdown_publishing, papers, publish, radar, recommendations, search, wechat
 from paper_wiki.web.services.job_manager import JobManager
 from paper_wiki.web.services.lineage_service import LiveLineageService
 from paper_wiki.web.services.paper_repository import PaperRepository
+from paper_wiki.web.services.qa_models import QAModelCatalog
 
 
 def create_app(
@@ -41,6 +42,7 @@ def create_app(
     app.state.lineage_service = LiveLineageService(resolved_settings)
     app.state.job_manager = resolved_job_manager
     app.state.pipeline_factory = pipeline_factory or (lambda: IngestPipeline(settings=resolved_settings))
+    app.state.qa_models = QAModelCatalog(resolved_settings)
     app.state.qa_agent_factory = qa_agent_factory or (lambda: PaperQAAgent(settings=resolved_settings))
 
     app.add_middleware(RequestIDMiddleware)
@@ -60,6 +62,7 @@ def create_app(
     app.include_router(search.router)
     app.include_router(markdown_publishing.router)
     app.include_router(wechat.router)
+    app.include_router(radar.router)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

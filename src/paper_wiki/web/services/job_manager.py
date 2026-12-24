@@ -8,7 +8,7 @@ import logging
 from pathlib import Path
 import queue
 import threading
-from threading import Lock
+from threading import RLock
 from typing import Any
 import uuid
 
@@ -122,7 +122,7 @@ class JobManager:
         self._seq: dict[str, int] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._subscribers: dict[str, list[queue.Queue[JobEvent | None]]] = {}
-        self._lock = Lock()
+        self._lock = RLock()
         self._storage_dir = storage_dir
         if self._storage_dir is not None:
             self._storage_dir.mkdir(parents=True, exist_ok=True)
@@ -166,9 +166,9 @@ class JobManager:
     def get(self, job_id: str) -> JobRecord:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None:
-                raise JobNotFoundError(f"unknown job id: {job_id}")
-            return job.model_copy(deep=True)
+        if job is None:
+            raise JobNotFoundError(f"unknown job id: {job_id}")
+        return job.model_copy(deep=True)
 
     def events(self, job_id: str, *, after_seq: int = 0) -> list[JobEvent]:
         job = self.get(job_id)
@@ -221,14 +221,17 @@ class JobManager:
         Yields ``None`` periodically as a keepalive sentinel for SSE comments.
         """
         subscriber: queue.Queue[JobEvent | None] = queue.Queue()
+        registered = False
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 raise JobNotFoundError(f"unknown job id: {job_id}")
-            replay = [event.model_copy(deep=True) for event in job.events if event.seq > after_seq]
+            raw_replay = [event for event in job.events if event.seq > after_seq]
             is_terminal = job.status in TERMINAL_STATUSES
             if not is_terminal:
                 self._subscribers.setdefault(job_id, []).append(subscriber)
+                registered = True
+        replay = [event.model_copy(deep=True) for event in raw_replay]
 
         last_seq = after_seq
         try:
@@ -253,12 +256,13 @@ class JobManager:
                     last_seq = item.seq
                     yield item
         finally:
-            with self._lock:
-                subs = self._subscribers.get(job_id)
-                if subs and subscriber in subs:
-                    subs.remove(subscriber)
-                    if not subs:
-                        self._subscribers.pop(job_id, None)
+            if registered:
+                with self._lock:
+                    subs = self._subscribers.get(job_id)
+                    if subs and subscriber in subs:
+                        subs.remove(subscriber)
+                        if not subs:
+                            self._subscribers.pop(job_id, None)
 
     def list(
         self,
@@ -269,7 +273,7 @@ class JobManager:
         limit: int = 100,
     ) -> list[JobRecord]:
         with self._lock:
-            jobs = [job.model_copy(deep=True) for job in self._jobs.values()]
+            jobs = list(self._jobs.values())
         if slug is not None:
             jobs = [job for job in jobs if job.slug == slug]
         if target is not None:
@@ -277,7 +281,7 @@ class JobManager:
         if status is not None:
             jobs = [job for job in jobs if job.status == status]
         jobs.sort(key=lambda job: job.created_at, reverse=True)
-        return jobs[: max(1, min(limit, 500))]
+        return [job.model_copy(deep=True) for job in jobs[: max(1, min(limit, 500))]]
 
     def shutdown(self) -> None:
         with self._lock:

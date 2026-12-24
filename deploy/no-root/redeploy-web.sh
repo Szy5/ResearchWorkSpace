@@ -14,12 +14,13 @@
 #   PAPER_WIKI_LOG    日志文件，默认 $PAPER_WIKI_HOME/logs/paper-wiki-web.log
 #   PAPER_WIKI_PID    pid 文件，默认 $PAPER_WIKI_HOME/logs/paper-wiki-web.pid
 #   PAPER_WIKI_LOG_MAX_MB  启动前日志超过该大小则轮转为 .1，默认 50
-#   PAPER_WIKI_KEEP_PROXY=1  服务进程保留当前 shell 的代理变量（默认清除）
+#   PAPER_WIKI_KEEP_PROXY=1  服务进程保留当前 shell 的代理变量（默认自动探测本机 Mihomo）
+#   PAPER_WIKI_MIHOMO_PORT   本机常驻 Mihomo 端口，默认 7896（监听时 Web 进程自动走该代理；设 0 可关闭）
 #   SKIP_FRONTEND=1   跳过 npm run build
 #   SKIP_INSTALL=1    跳过 pip install -e .
 #
-# 说明：pip / npm 安装阶段沿用当前 shell 的代理；Web 服务进程本身默认清除
-# HTTP(S)_PROXY / ALL_PROXY，部署完成后即使代理挂了服务也照常可用。
+# pip / npm 安装阶段沿用当前 shell 的代理。Web 服务优先使用本机常驻 Mihomo（127.0.0.1:7896），
+# 未监听时直连；设 PAPER_WIKI_KEEP_PROXY=1 可保留调用方代理。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,6 +46,7 @@ LOG_FILE="${PAPER_WIKI_LOG:-$PROJECT_DIR/logs/paper-wiki-web.log}"
 PID_FILE="${PAPER_WIKI_PID:-$PROJECT_DIR/logs/paper-wiki-web.pid}"
 LOG_MAX_MB="${PAPER_WIKI_LOG_MAX_MB:-50}"
 KEEP_PROXY="${PAPER_WIKI_KEEP_PROXY:-0}"
+MIHOMO_PORT="${PAPER_WIKI_MIHOMO_PORT:-7896}"
 SKIP_FRONTEND="${SKIP_FRONTEND:-0}"
 SKIP_INSTALL="${SKIP_INSTALL:-0}"
 PROXY_VARS=(HTTP_PROXY HTTPS_PROXY ALL_PROXY FTP_PROXY http_proxy https_proxy all_proxy ftp_proxy)
@@ -166,7 +168,23 @@ start_server() {
     for var in "${PROXY_VARS[@]}"; do
       launch_env+=(-u "$var")
     done
-    log "服务进程已清除代理环境变量（PAPER_WIKI_KEEP_PROXY=1 可保留）"
+    if [[ "$MIHOMO_PORT" != "0" ]] && (exec 3<>/dev/tcp/127.0.0.1/"$MIHOMO_PORT") 2>/dev/null; then
+      exec 3>&-
+      local mihomo_url="http://127.0.0.1:${MIHOMO_PORT}"
+      launch_env+=(
+        "HTTP_PROXY=$mihomo_url"
+        "HTTPS_PROXY=$mihomo_url"
+        "http_proxy=$mihomo_url"
+        "https_proxy=$mihomo_url"
+        "NO_PROXY=localhost,127.0.0.1,::1"
+        "no_proxy=localhost,127.0.0.1,::1"
+      )
+      log "检测到本机常驻 Mihomo（${mihomo_url}），Web 服务将直接使用服务器本地代理"
+    else
+      log "未检测到本机 Mihomo（127.0.0.1:${MIHOMO_PORT}），服务进程以直连方式启动"
+    fi
+  else
+    log "保留调用方代理配置（PAPER_WIKI_KEEP_PROXY=1）"
   fi
   log "服务进程已清除 proxychains/LD_PRELOAD（避免 SSL record layer failure）"
 

@@ -1,10 +1,20 @@
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Bookmark,
-  BookOpen,
+  Shapes,
+  ScanFace,
+  ThumbsUp,
+  ThumbsDown,
   ExternalLink,
   Flame,
   Loader2,
@@ -44,6 +54,8 @@ import {
   unlikeRecommendation,
   updateRecommendationPreferences
 } from '../api/client'
+import DiscoveryBanner from '../components/DiscoveryBanner'
+import LibraryOverview from '../components/LibraryOverview'
 import CandidateCard from '../components/CandidateCard'
 import Dialog from '../components/Dialog'
 import ToolCallCard from '../components/ToolCallCard'
@@ -60,8 +72,7 @@ type Props = {
   jobStatus?: Record<string, JobState>
   papers?: PaperListItem[]
   onOpenPaper?: (slug: string) => void
-  onOpenReviewQueue?: () => void
-  onOpenLibrary?: () => void
+  onOpenLibrary?: (isRead?: boolean) => void
   recentSlug?: string | null
   externalQuery?: { query: string; nonce: number } | null
 }
@@ -158,6 +169,7 @@ export default function Home({
   jobStatus = {},
   papers = [],
   onOpenPaper,
+  onOpenLibrary,
   recentSlug,
   externalQuery
 }: Props) {
@@ -206,6 +218,7 @@ export default function Home({
   )
   const [trendingLoading, setTrendingLoading] = useState(false)
   const [trendingSort, setTrendingSort] = useState<'hot' | 'match'>('hot')
+  const searchForm = useRef<HTMLFormElement>(null)
   const [typeFilter, setTypeFilter] = useState<string>('all')
   const [recState, setRecState] = useState<RecommendationState>({
     bookmarks: {},
@@ -246,6 +259,7 @@ export default function Home({
 
   useEffect(() => {
     if (externalQuery?.query) {
+      searchForm.current?.scrollIntoView({ block: 'start' })
       setSearch((prev) => ({ ...prev, query: externalQuery.query }))
     }
   }, [externalQuery?.nonce, externalQuery?.query])
@@ -565,7 +579,9 @@ export default function Home({
     }
   }
 
-  async function handleToggleSave(candidate: SearchCandidate | RankedCandidate) {
+  async function handleToggleSave(
+    candidate: SearchCandidate | RankedCandidate
+  ) {
     const key = normalizeArxivKey(candidate.arxiv_id)
     const isSaved = savedSet.has(key)
     try {
@@ -785,182 +801,177 @@ export default function Home({
 
   return (
     <section className="discovery-page">
-      <div className="explore-grid">
-        {/* ── Main Reading & Discovery Stream ── */}
-        <div className="explore-main">
-          {/* Unified Search / Direct arXiv Bar */}
-          <form onSubmit={submit} className="discovery-search">
-            <div className="search-shell">
-              <Search size={17} className="flex-none text-muted" />
-              <input
-                aria-label="搜索 arXiv 或添加论文"
-                value={search.query}
-                onChange={(event) =>
-                  setSearch((prev) => ({ ...prev, query: event.target.value }))
-                }
-                placeholder="搜索 arXiv，或粘贴论文链接 / ID 一键生成摘要"
-              />
-              {search.query && (
-                <button
-                  type="button"
-                  className="rounded-full p-1 text-muted hover:bg-fog hover:text-ink"
-                  aria-label="清空输入"
-                  onClick={() =>
-                    setSearch((prev) => ({
-                      ...prev,
-                      query: '',
-                      searched: false,
-                      results: [],
-                      completedQuery: ''
-                    }))
-                  }
-                >
-                  <X size={14} />
-                </button>
-              )}
-              {!inputId && (
-                <button
-                  type="button"
-                  className={`search-year-trigger ${filtersOpen ? 'is-open' : ''}`}
-                  aria-expanded={filtersOpen}
-                  onClick={() => setFiltersOpen(!filtersOpen)}
-                  title="筛选 arXiv 发表年份"
-                >
-                  <SlidersHorizontal size={12} />
-                  <span>
-                    年份 {search.startYear}–{search.endYear}
-                  </span>
-                </button>
-              )}
+      <form ref={searchForm} onSubmit={submit} className="discovery-search">
+        <DiscoveryBanner>
+          <div className="search-shell">
+            <Search size={17} className="flex-none text-muted" />
+            <input
+              aria-label="搜索 arXiv 或添加论文"
+              value={search.query}
+              onChange={(event) =>
+                setSearch((prev) => ({ ...prev, query: event.target.value }))
+              }
+              placeholder="搜索 arXiv 论文，或粘贴链接 / ID 入库"
+            />
+            {search.query && (
               <button
-                className="button-primary h-9 px-4 text-xs"
-                disabled={loading || !search.query.trim()}
+                type="button"
+                className="rounded-full p-1 text-muted hover:bg-fog hover:text-ink"
+                aria-label="清空输入"
+                onClick={() =>
+                  setSearch((prev) => ({
+                    ...prev,
+                    query: '',
+                    searched: false,
+                    results: [],
+                    completedQuery: ''
+                  }))
+                }
               >
-                {loading ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <ArrowRight size={14} />
-                )}
-                {inputId
-                  ? knownInputPaper
-                    ? '打开论文'
-                    : andIngest
-                      ? '一键入库并生成摘要'
-                      : '添加论文'
-                  : '搜索'}
+                <X size={14} />
               </button>
-            </div>
-
-            {filtersOpen && !inputId && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-canvas px-4 py-2.5 text-xs text-body">
-                <span className="text-muted">arXiv 发表年份：</span>
-                <label>
-                  起始年份
-                  <input
-                    className="year-input"
-                    aria-label="起始年份"
-                    type="number"
-                    min={1991}
-                    value={search.startYear || ''}
-                    onChange={(e) =>
-                      setSearch((prev) => ({
-                        ...prev,
-                        startYear: Number(e.target.value)
-                      }))
-                    }
-                  />
-                </label>
-                <label>
-                  结束年份
-                  <input
-                    className="year-input"
-                    aria-label="结束年份"
-                    type="number"
-                    max={new Date().getFullYear()}
-                    value={search.endYear || ''}
-                    onChange={(e) =>
-                      setSearch((prev) => ({
-                        ...prev,
-                        endYear: Number(e.target.value)
-                      }))
-                    }
-                  />
-                </label>
-              </div>
             )}
+            {!inputId && (
+              <button
+                type="button"
+                className={`search-year-trigger ${filtersOpen ? 'is-open' : ''}`}
+                aria-expanded={filtersOpen}
+                onClick={() => setFiltersOpen(!filtersOpen)}
+                aria-label="筛选 arXiv 发表年份"
+                title="筛选 arXiv 发表年份"
+              >
+                <SlidersHorizontal size={12} />
+                <span>
+                  年份 {search.startYear}–{search.endYear}
+                </span>
+              </button>
+            )}
+            <button
+              className="button-primary search-submit"
+              disabled={loading || !search.query.trim()}
+            >
+              {loading ? (
+                <Loader2 size={14} className="animate-spin" />
+              ) : (
+                <ArrowRight size={14} />
+              )}
+              {inputId
+                ? knownInputPaper
+                  ? '打开论文'
+                  : andIngest
+                    ? '一键入库并生成摘要'
+                    : '添加论文'
+                : '搜索'}
+            </button>
+          </div>
+        </DiscoveryBanner>
+        {filtersOpen && !inputId && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-canvas px-4 py-2.5 text-xs text-body">
+            <span className="text-muted">arXiv 发表年份：</span>
+            <label>
+              起始年份
+              <input
+                className="year-input"
+                aria-label="起始年份"
+                type="number"
+                min={1991}
+                value={search.startYear || ''}
+                onChange={(e) =>
+                  setSearch((prev) => ({
+                    ...prev,
+                    startYear: Number(e.target.value)
+                  }))
+                }
+              />
+            </label>
+            <label>
+              结束年份
+              <input
+                className="year-input"
+                aria-label="结束年份"
+                type="number"
+                max={new Date().getFullYear()}
+                value={search.endYear || ''}
+                onChange={(e) =>
+                  setSearch((prev) => ({
+                    ...prev,
+                    endYear: Number(e.target.value)
+                  }))
+                }
+              />
+            </label>
+          </div>
+        )}
 
-            {inputId && !knownInputPaper && (
-              <div className="mt-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <label className="check-row text-xs">
-                    <input
-                      type="checkbox"
-                      className="check"
-                      checked={andIngest}
-                      onChange={(e) => setAndIngest(e.target.checked)}
-                    />
-                    下载后立即生成论文摘要、前作分析与创新范式
-                  </label>
-                  {andIngest && (
-                    <div className="segmented-control compact">
-                      <button
-                        type="button"
-                        className={ingestMode === 'agent' ? 'is-selected' : ''}
-                        onClick={() => setIngestMode('agent')}
-                      >
-                        Agent 深度摘要
-                      </button>
-                      <button
-                        type="button"
-                        className={
-                          ingestMode === 'workflow' ? 'is-selected' : ''
-                        }
-                        onClick={() => setIngestMode('workflow')}
-                      >
-                        快速摘要
-                      </button>
-                    </div>
-                  )}
-                </div>
-                {(instantLoading || instantPreview) && (
-                  <div
-                    className="rounded-xl border border-line bg-canvas p-3.5 text-xs shadow-soft"
-                    aria-label="arXiv 论文即时预览"
+        {inputId && !knownInputPaper && (
+          <div className="mt-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <label className="check-row text-xs">
+                <input
+                  type="checkbox"
+                  className="check"
+                  checked={andIngest}
+                  onChange={(e) => setAndIngest(e.target.checked)}
+                />
+                下载后立即生成论文摘要、前作分析与创新范式
+              </label>
+              {andIngest && (
+                <div className="segmented-control compact">
+                  <button
+                    type="button"
+                    className={ingestMode === 'agent' ? 'is-selected' : ''}
+                    onClick={() => setIngestMode('agent')}
                   >
-                    {instantLoading && !instantPreview ? (
-                      <p className="flex items-center gap-2 text-muted">
-                        <Loader2 size={13} className="animate-spin text-moss" />
-                        正在拉取 arXiv:{inputId} 元信息预览…
+                    Agent 深度摘要
+                  </button>
+                  <button
+                    type="button"
+                    className={ingestMode === 'workflow' ? 'is-selected' : ''}
+                    onClick={() => setIngestMode('workflow')}
+                  >
+                    快速摘要
+                  </button>
+                </div>
+              )}
+            </div>
+            {(instantLoading || instantPreview) && (
+              <div
+                className="rounded-xl border border-line bg-canvas p-3.5 text-xs shadow-soft"
+                aria-label="arXiv 论文即时预览"
+              >
+                {instantLoading && !instantPreview ? (
+                  <p className="flex items-center gap-2 text-muted">
+                    <Loader2 size={13} className="animate-spin text-moss" />
+                    正在拉取 arXiv:{inputId} 元信息预览…
+                  </p>
+                ) : instantPreview ? (
+                  <>
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="text-sm font-semibold text-ink">
+                        {instantPreview.title}
                       </p>
-                    ) : instantPreview ? (
-                      <>
-                        <div className="flex items-start justify-between gap-3">
-                          <p className="text-sm font-semibold text-ink">
-                            {instantPreview.title}
-                          </p>
-                          <span className="badge flex-none font-mono">
-                            {instantPreview.arxiv_id || inputId}
-                          </span>
-                        </div>
-                        <p className="mt-1 truncate text-muted">
-                          {instantPreview.authors.slice(0, 6).join(', ')}
-                          {instantPreview.year
-                            ? ` · ${instantPreview.year}`
-                            : ''}
-                        </p>
-                        {instantPreview.abstract && (
-                          <p className="mt-2 line-clamp-2 leading-5 text-body">
-                            {instantPreview.abstract}
-                          </p>
-                        )}
-                      </>
-                    ) : null}
-                  </div>
-                )}
+                      <span className="badge flex-none font-mono">
+                        {instantPreview.arxiv_id || inputId}
+                      </span>
+                    </div>
+                    <p className="mt-1 truncate text-muted">
+                      {instantPreview.authors.slice(0, 6).join(', ')}
+                      {instantPreview.year ? ` · ${instantPreview.year}` : ''}
+                    </p>
+                    {instantPreview.abstract && (
+                      <p className="mt-2 line-clamp-2 leading-5 text-body">
+                        {instantPreview.abstract}
+                      </p>
+                    )}
+                  </>
+                ) : null}
               </div>
             )}
-          </form>
-
+          </div>
+        )}
+      </form>
+      <div className="explore-grid">
+        <div className="explore-main">
           {importRunning && (
             <section
               className="mt-3 rounded-xl border border-moss/35 bg-canvas p-4 text-xs shadow-soft"
@@ -1065,8 +1076,7 @@ export default function Home({
               )}
             </section>
           ) : (
-            <section className="mt-4">
-              {/* Compact Sticky 1-Row Channel Toolbar */}
+            <section className="discovery-feed">
               <div className="channel-bar">
                 <div
                   className="channel-tabs"
@@ -1141,7 +1151,7 @@ export default function Home({
                   )}
                   <button
                     type="button"
-                    className="channel-action-btn xl:hidden"
+                    className="channel-action-btn profile-action"
                     onClick={() => void openPreferencesModal()}
                     title="编辑研究画像"
                   >
@@ -1165,7 +1175,7 @@ export default function Home({
               </div>
 
               {/* Quiet Single-Line Status Strip */}
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted">
+              <div className="feed-status">
                 {channel === 'for-you' && (
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-medium text-ink-soft">
@@ -1175,10 +1185,16 @@ export default function Home({
                       <>
                         <span>·</span>
                         <span>{snapshot.date}</span>
+                        {!fresh && (
+                          <span className="snapshot-age">尚未更新到今天</span>
+                        )}
                         {snapshot.jev_used && (
-                          <span className="inline-flex items-center gap-1 text-moss">
+                          <span className="ranking-info inline-flex items-center gap-1 text-moss">
                             <Zap size={11} />
-                            Jev 精排 {snapshot.jev_evaluated_count || snapshot.candidates.length} 篇
+                            Jev 精排{' '}
+                            {snapshot.jev_evaluated_count ||
+                              snapshot.candidates.length}{' '}
+                            篇
                           </span>
                         )}
                       </>
@@ -1200,6 +1216,21 @@ export default function Home({
                   </div>
                 )}
 
+                {channel === 'for-you' && typeCounts.length > 0 && (
+                  <select
+                    className="mobile-type-select"
+                    value={typeFilter}
+                    aria-label="筛选推荐论文类型"
+                    onChange={(e) => setTypeFilter(e.target.value)}
+                  >
+                    <option value="all">全部类型</option>
+                    {typeCounts.map(([type, count]) => (
+                      <option key={type} value={type}>
+                        {PAPER_TYPE_DISPLAY[type] || type} · {count}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {channel === 'for-you' && typeFilter !== 'all' && (
                   <button
                     type="button"
@@ -1218,7 +1249,8 @@ export default function Home({
                   className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas px-3.5 py-2 text-xs text-body"
                 >
                   <span className="truncate">
-                    已将“{dismissedUndo.title}”标记为不感兴趣，后续将压低同类方向。
+                    已将“{dismissedUndo.title}
+                    ”标记为不感兴趣，后续将压低同类方向。
                   </span>
                   <button
                     type="button"
@@ -1274,11 +1306,6 @@ export default function Home({
                     </div>
                   )}
 
-                  {snapshot && !fresh && (
-                    <p className="feed-notice">
-                      这是最新可用的推荐，尚未更新到今天。点击右上角「更新」拉取今日前沿。
-                    </p>
-                  )}
                   {snapshot?.degraded && unreadableSources.length === 0 && (
                     <p className="feed-notice">
                       个性化排序暂不可用，当前按候选原始顺序展示；以下论文未经兴趣相似度排序。
@@ -1299,7 +1326,10 @@ export default function Home({
                     </div>
                   ) : (
                     <div className="empty-state">
-                      <Sparkles size={22} className="mx-auto mb-2.5 text-muted" />
+                      <Sparkles
+                        size={22}
+                        className="mx-auto mb-2.5 text-muted"
+                      />
                       <h3 className="text-sm font-semibold text-ink">
                         {unreadableSources.length > 0
                           ? '数据源暂不可达，请稍后重试'
@@ -1308,7 +1338,8 @@ export default function Home({
                             : '还没有今日推荐，点击「更新」开始发现'}
                       </h3>
                       <p className="mt-1.5 text-xs text-body">
-                        同步 arXiv 与 Hugging Face 最新论文，按你的研究画像精排。
+                        同步 arXiv 与 Hugging Face
+                        最新论文，按你的研究画像精排。
                       </p>
                       <button
                         type="button"
@@ -1343,7 +1374,8 @@ export default function Home({
                       暂无今日热门数据
                     </h3>
                     <p className="mt-1.5 text-xs text-body">
-                      点击「更新」即可同步 Hugging Face 今日热榜与中文一句话亮点。
+                      点击「更新」即可同步 Hugging Face
+                      今日热榜与中文一句话亮点。
                     </p>
                   </div>
                 ))}
@@ -1373,34 +1405,21 @@ export default function Home({
 
         {/* ── Right Sticky Rail (Dynamic, High-Value Only) ── */}
         <aside className="explore-rail" aria-label="探索辅助栏">
-          {recent && onOpenPaper && (
-            <div className="explore-rail-card">
-              <div className="flex items-center justify-between">
-                <p className="panel-title">继续阅读</p>
-                <span className="text-[11px] text-muted">上次打开</span>
-              </div>
-              <button
-                type="button"
-                className="mt-2.5 flex w-full items-start gap-2.5 text-left transition-colors hover:text-moss"
-                onClick={() => onOpenPaper(recent.slug)}
-              >
-                <BookOpen size={15} className="mt-0.5 flex-none text-moss" />
-                <span className="min-w-0 flex-1">
-                  <strong className="line-clamp-2 block text-[13px] font-semibold leading-snug text-ink">
-                    {recent.title}
-                  </strong>
-                  <small className="mt-1 block font-mono text-[11px] text-muted">
-                    {recent.slug} →
-                  </small>
-                </span>
-              </button>
-            </div>
+          {onOpenLibrary && (
+            <LibraryOverview
+              papers={papers}
+              recent={recent}
+              onOpenLibrary={onOpenLibrary}
+              onOpenPaper={onOpenPaper}
+            />
           )}
-
           {/* Research Profile Summary Card */}
           <div className="explore-rail-card">
             <div className="flex items-center justify-between gap-2">
-              <p className="panel-title">我的研究画像</p>
+              <h2 className="rail-heading">
+                <ScanFace size={17} />
+                研究画像
+              </h2>
               <button
                 type="button"
                 className="text-xs font-medium text-moss hover:underline"
@@ -1409,60 +1428,75 @@ export default function Home({
                 编辑
               </button>
             </div>
-            <p className="mt-2.5 line-clamp-3 text-xs leading-5 text-body">
+            <p className="mt-3 line-clamp-3 text-[13px] leading-6 text-body">
               {prefs?.research_profile?.trim() ||
-                '结合你的本地论文库与 👍/👎 反馈自动排序。点击「编辑」写一句当前关注方向，Jev 精排会更精准。'}
+                '添加关注的研究方向，帮助系统筛选更相关的论文。'}
             </p>
             <div className="mt-3 flex flex-wrap gap-1.5">
               {activeCategories.map((cat) => (
-                <span
-                  key={cat}
-                  className="rounded-md bg-fog px-2 py-0.5 font-mono text-[11px] text-ink-soft"
-                >
+                <span key={cat} className="topic-code">
                   {cat}
                 </span>
               ))}
             </div>
             <div className="mt-3 flex items-center justify-between border-t border-line pt-2.5 text-[11px] text-muted">
-              <span>库内 {papers.length} 篇</span>
-              <span>
-                👍 {likedCount} · 👎 {dismissedCount}
+              <span className="inline-flex items-center gap-1.5">
+                <ThumbsUp size={13} />
+                相关 {likedCount}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <ThumbsDown size={13} />
+                不感兴趣 {dismissedCount}
               </span>
             </div>
           </div>
 
           {/* Paper Type Quick Filter & Today's Digest */}
-          {channel === 'for-you' && typeCounts.length > 0 && !search.searched && (
-            <div className="explore-rail-card">
-              <div className="flex items-center justify-between gap-2">
-                <p className="panel-title">按论文类型筛选</p>
-                {mustReadCount > 0 && (
-                  <span className="text-[11px] font-medium text-moss">
-                    今日必读 {mustReadCount} 篇
-                  </span>
-                )}
+          {channel === 'for-you' &&
+            typeCounts.length > 0 &&
+            !search.searched && (
+              <div className="explore-rail-card type-summary">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="rail-heading">
+                    <Shapes size={17} />
+                    论文类型
+                  </h2>
+                  {mustReadCount > 0 && (
+                    <span className="text-[11px] font-medium text-moss">
+                      必读 {mustReadCount} 篇
+                    </span>
+                  )}
+                </div>
+                <div className="type-breakdown">
+                  {[
+                    ['all', snapshot?.candidates.length || 0] as const,
+                    ...typeCounts
+                  ].map(([t, count]) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-pressed={typeFilter === t}
+                      onClick={() => setTypeFilter(t)}
+                    >
+                      <span>
+                        {t === 'all' ? '全部' : PAPER_TYPE_DISPLAY[t] || t}
+                      </span>
+                      <span className="type-track" aria-hidden="true">
+                        <i
+                          style={{
+                            width:
+                              (100 * count) /
+                                (snapshot?.candidates.length || 1) +
+                              '%'
+                          }}
+                        />
+                      </span>
+                      {count}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="mt-3 flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  className={`cat-chip ${typeFilter === 'all' ? 'is-active' : ''}`}
-                  onClick={() => setTypeFilter('all')}
-                >
-                  全部 ({snapshot?.candidates.length || 0})
-                </button>
-                {typeCounts.map(([t, count]) => (
-                  <button
-                    key={t}
-                    type="button"
-                    className={`cat-chip ${typeFilter === t ? 'is-active' : ''}`}
-                    onClick={() => setTypeFilter(t)}
-                  >
-                    {PAPER_TYPE_DISPLAY[t] || t} ({count})
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+            )}
         </aside>
       </div>
 
@@ -1475,7 +1509,8 @@ export default function Home({
         >
           <div className="space-y-4 p-6 text-xs">
             <p className="text-body">
-              结合下方自然语言画像、你的本地论文库以及卡片上的 👍/👎 反馈，驱动本地向量粗排与 Jev 多维精排。
+              结合下方自然语言画像、你的本地论文库以及卡片上的 👍/👎
+              反馈，驱动本地向量粗排与 Jev 多维精排。
             </p>
             <label className="field">
               <span className="field-label">

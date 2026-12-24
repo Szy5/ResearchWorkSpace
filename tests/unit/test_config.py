@@ -30,6 +30,4 @@ def test_default_data_dirs_live_under_knowledge_base(tmp_path, monkeypatch):
     assert kb == (settings.project_root / "KnowledgeBase").resolve()
     assert settings.resolved_raw_dir() == (kb / "raw").resolve()
     assert settings.resolved_artifacts_dir() == (kb / "artifacts").resolve()
-    assert settings.resolved_graph_state_dir() == (kb / "graph_state").resolve()
-    assert settings.resolved_graph_updates_dir() == (kb / "graph_updates").resolve()
     assert settings.resolved_prompts_dir() == (settings.project_root / "prompts").resolve()

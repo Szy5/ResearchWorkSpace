@@ -113,6 +113,17 @@ def test_repository_infers_arxiv_id_from_slug_when_blank(tmp_path: Path) -> None
     assert detail.meta.arxiv_id == "2601.12345"
 
 
+def test_library_finds_chinese_guide_without_sending_full_note(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    root = settings.resolved_artifacts_dir()
+    _write_demo_artifact(root)
+    (root / "demo-paper" / "summary.md").write_text(
+        "# Demo Paper\n\n> **一句话导读**：跨语言检索\n\n## 结论\n正文", encoding="utf-8"
+    )
+    item, = PaperRepository(settings).list_papers(query="跨语言")
+    assert item.summary_preview == "跨语言检索"
+
+
 def test_repository_exposes_wechat_published_at(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     artifacts_dir = settings.resolved_artifacts_dir()
@@ -124,6 +135,7 @@ def test_repository_exposes_wechat_published_at(tmp_path: Path) -> None:
             {
                 "slug": "demo-paper",
                 "title": "Demo",
+                "digest": "智能体训练",
                 "prepared_at": "2026-11-11T00:00:00+00:00",
                 "published_at": "2026-11-11T12:00:00+00:00",
             }
@@ -134,6 +146,7 @@ def test_repository_exposes_wechat_published_at(tmp_path: Path) -> None:
     items = PaperRepository(settings).list_papers()
 
     assert items[0].wechat_published_at == "2026-11-11T12:00:00+00:00"
+    assert items[0].summary_preview == "Demo · 智能体训练"
 
 
 def test_repository_rejects_stale_updates(tmp_path: Path) -> None:

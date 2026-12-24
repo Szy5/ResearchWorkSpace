@@ -171,9 +171,9 @@ describe('Live lineage UI', () => {
         selectedSlug={null}
         loading={false}
         error={null}
-        reviewedFilter={undefined}
+        filters={{}}
         onSelect={onSelect}
-        onReviewedFilter={vi.fn()}
+        onFilter={vi.fn()}
       />
     )
 
